@@ -47,7 +47,7 @@ class OpeningMailExpiryTest {
             fixture.now.addAndGet(OpeningMailExpiry.ROSTER_FRESH_MILLIS + 1)
             assertEquals(0, fixture.sweep())
             fixture.now.set(fixture.readyAt)
-            for (invalid in listOf("{}", "[{}]", "null", "[] trailing", "[${player()},${player()}]",
+            for (invalid in listOf("{}", "[{}]", "null", "[] trailing", "[${player()},${player()}]", "[${player(server = " ")}]",
                 """[{"username":"name","server":"survival","uuid":"1-1-1-1-1","joinTime":1}]""")) {
                 fixture.roster("[]")
                 fixture.roster(invalid)
@@ -64,6 +64,20 @@ class OpeningMailExpiryTest {
             fixture.roster("[${player()}]")
             assertEquals(0, fixture.sweep())
             assertEquals(OpeningRecord.Stage.MAIL, fixture.ledger.get(fixture.mail.id(), PLAYER).stage())
+        }
+    }
+
+    @Test fun `players awaiting their first backend still count as online`() {
+        Fixture().use { fixture ->
+            fixture.activity(fixture.created)
+            fixture.roster("[${player(server = "")}]")
+            assertEquals(0, fixture.sweep())
+            assertEquals(OpeningRecord.Stage.MAIL, fixture.ledger.get(fixture.mail.id(), PLAYER).stage())
+            assertTrue(fixture.reports.isEmpty())
+
+            fixture.roster("[${player(server = "", uuid = UUID(0, 1))}]")
+            assertEquals(1, fixture.sweep())
+            assertEquals(OpeningRecord.Stage.EXPIRED, fixture.ledger.get(fixture.mail.id(), PLAYER).stage())
         }
     }
 
@@ -204,6 +218,7 @@ class OpeningMailExpiryTest {
     companion object {
         private const val READY = 1_800_000_000_000L
         private val PLAYER = UUID.fromString("00000000-0000-0000-0000-000000000728")
-        private fun player() = """{"username":"CrateQA","server":"survival","uuid":"$PLAYER","joinTime":1}"""
+        private fun player(server: String = "survival", uuid: UUID = PLAYER) =
+            """{"username":"CrateQA","server":"$server","uuid":"$uuid","joinTime":1}"""
     }
 }

@@ -130,7 +130,9 @@ private object RosterWire {
         validate = { players ->
             require(players.map { it.uuid }.distinct().size == players.size) { "Duplicate proxy player identity" }
             players.forEach {
-                require(it.username.isNotBlank() && it.server.isNotBlank() && it.joinTime > 0)
+                require(it.username.isNotBlank() && it.joinTime > 0)
+                // Velocity publishes an empty server until the player's first backend connection.
+                require(it.server.isEmpty() || it.server.isNotBlank())
                 require(it.uuid.length == 36 && UUID.fromString(it.uuid).toString() == it.uuid) { "Invalid proxy player identity" }
             }
         },
