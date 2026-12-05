@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "0.14.71"
+version = "0.14.72"
 
 repositories {
     mavenCentral()

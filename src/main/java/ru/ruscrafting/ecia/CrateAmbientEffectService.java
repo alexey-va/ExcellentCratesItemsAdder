@@ -13,6 +13,7 @@ import org.bukkit.entity.ItemDisplay;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -59,7 +60,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Animates packet-only reward previews beside every idle placed crate. */
-public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneEntitySource {
+public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneEntitySource, Listener {
     private static final long RECONCILE_TICKS = 40L;
     private static final long ANIMATION_TICKS = 1L;
     private static final int INTERPOLATION_TICKS = 2;
@@ -79,6 +80,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private final BukkitTask animationTask;
     private Map<String, RewardPool> rewardsByCrate = Map.of();
     private double frame;
+    private boolean framesSuspended;
     private boolean closed;
     private boolean initialized;
     private boolean reconcilePending;
@@ -102,6 +104,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         animationTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::animate,
                 ANIMATION_TICKS, ANIMATION_TICKS);
         plugin.getServer().getPluginManager().registerEvents(legacyCleanup, plugin);
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
     }
 
     public CompletableFuture<Unit> setRewards(Map<String, List<ItemStack>> rewards) {
@@ -334,7 +337,21 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
 
     private void animate() {
         if (closed) return;
-        double frameTime = (frame += FRAME_STEP);
+        frame += FRAME_STEP; // Public scene snapshots keep time even on an empty server.
+        framesSuspended = plugin.getServer().getOnlinePlayers().isEmpty();
+        if (!framesSuspended) updateDisplays(frame);
+    }
+
+    @EventHandler
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        // The packet owner can capture the first viewer before our next animation tick.
+        if (framesSuspended) {
+            framesSuspended = false;
+            updateDisplays(frame);
+        }
+    }
+
+    private void updateDisplays(double frameTime) {
         // Pose authoring is one coherent frame; the renderer budgets native capture and packet delivery.
         for (Map.Entry<Anchor, Orbit> entry : orbits.entrySet()) {
             Orbit orbit = entry.getValue();
@@ -637,6 +654,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         rewardsGeneration++;
         legacyCleanup.closed = true;
         HandlerList.unregisterAll(legacyCleanup);
+        HandlerList.unregisterAll(this);
         reconcileTask.cancel();
         animationTask.cancel();
         Iterator<Orbit> detached = orbits.values().iterator();

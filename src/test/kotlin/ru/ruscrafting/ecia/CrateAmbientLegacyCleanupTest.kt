@@ -17,6 +17,7 @@ import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.BlockDisplay
 import org.bukkit.entity.Entity
 import org.bukkit.entity.ItemDisplay
+import org.bukkit.entity.Player
 import org.bukkit.entity.TextDisplay
 import org.bukkit.event.world.EntitiesLoadEvent
 import org.bukkit.persistence.PersistentDataContainer
@@ -39,6 +40,7 @@ import su.nightexpress.excellentcrates.crate.impl.Crate
 import su.nightexpress.excellentcrates.util.pos.WorldPos
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.joml.Quaternionf
 import java.nio.file.Path
 import java.util.UUID
@@ -63,6 +65,8 @@ class CrateAmbientLegacyCleanupTest {
         every { runtime.submitNativeCleanup(any(), any()) } returns CompletableFuture.completedFuture(null)
         every { server.worlds } returns emptyList()
         every { server.scheduler } returns bukkitScheduler
+        val online = mutableListOf<Player>()
+        every { server.onlinePlayers } returns online
         lateinit var animationTick: Runnable
         every { bukkitScheduler.runTaskTimer(plugin, any<Runnable>(), any<Long>(), any<Long>()) } answers {
             if (arg<Long>(3) == 1L) {
@@ -88,23 +92,26 @@ class CrateAmbientLegacyCleanupTest {
         val block = mockk<Block>()
         every { block.type } returns Material.ENDER_CHEST
         every { position.toBlock() } returns block
-        val item = mockk<ItemStack>(relaxed = true)
-        every { item.clone() } returns item
-        every { item.isEmpty } returns false
-        every { item.type } returns Material.PAPER
-        every { item.amount } returns 1
-        every { item.itemMeta } returns null
-        val reward = mockk<Reward>()
-        every { reward.previewItem } returns item
+        val items = listOf(Material.PAPER, Material.DIAMOND, Material.EMERALD).map { material ->
+            mockk<ItemStack>(relaxed = true).also { item ->
+                every { item.clone() } returns item
+                every { item.isEmpty } returns false
+                every { item.type } returns material
+                every { item.amount } returns 1
+                every { item.itemMeta } returns null
+            }
+        }
+        val rewards = items.mapTo(linkedSetOf()) { item -> mockk<Reward> { every { previewItem } returns item } }
         val crate = mockk<Crate>(relaxed = true)
         every { crate.id } returns "test"
         every { crate.blockPositions } returns setOf(position)
-        every { crate.rewards } returns setOf(reward)
+        every { crate.rewards } returns rewards
         val manager = mockk<CrateManager>()
         every { manager.crates } returns setOf(crate)
         val positions = List(8) { mutableListOf<Location>() }
         val transformations = List(8) { mutableListOf<Transformation>() }
-        val displays = List(8) { slot ->
+        val shownItems = List(8) { mutableListOf<ItemStack>() }
+        fun newDisplays() = List(8) { slot ->
             mockk<PacketItemDisplay>(relaxed = true).also { display ->
                 every { display.isValid } returns true
                 every { display.isVisibleByDefault } returns true
@@ -112,11 +119,27 @@ class CrateAmbientLegacyCleanupTest {
                 every { display.billboard } returns org.bukkit.entity.Display.Billboard.CENTER
                 every { display.teleport(any()) } answers { positions[slot].add(firstArg<Location>().clone()); Unit }
                 every { display.transformation = any() } answers { transformations[slot].add(firstArg()); Unit }
+                every { display.itemStack = any() } answers { shownItems[slot].add(firstArg()); Unit }
             }
         }
+        val displays = newDisplays()
+        val pluginManager = server.pluginManager
         val packetDisplays = mockk<PaperPacketDisplays>()
         every { packetDisplays.spawnItem(any(), any()) } returnsMany displays
         val settings = CrateVisualSettingsStore(directory, config)
+        fun assertFrame(frame: Double, updates: Int) {
+            displays.indices.forEach { slot ->
+                val expected = CrateAmbientEffectService.frame(frame, slot, settings.defaults().ambient(), items.size)
+                assertEquals(updates, positions[slot].size)
+                assertEquals(updates, transformations[slot].size)
+                val actual = positions[slot].last()
+                assertEquals(8.5 + expected.x(), actual.x, 1.0e-9)
+                assertEquals(64.45 + expected.y(), actual.y, 1.0e-9)
+                assertEquals(8.5 + expected.z(), actual.z, 1.0e-9)
+                assertEquals(Quaternionf().rotateZ(expected.rotation()), transformations[slot].last().leftRotation)
+                assertEquals(items[expected.rewardIndex()], shownItems[slot].last())
+            }
+        }
         mockkStatic(CratesAPI::class)
         mockkStatic(Bukkit::class)
         every { Bukkit.isPrimaryThread() } returns true
@@ -127,29 +150,41 @@ class CrateAmbientLegacyCleanupTest {
             try {
                 scheduler.tick()
                 verify(exactly = 8) { packetDisplays.spawnItem(any(), any()) }
+                verify(exactly = 1) { pluginManager.registerEvents(service, plugin) }
                 transformations.forEach { it.clear() }
                 val unrelatedWork = queue.submit({ true }) { false }
 
+                repeat(50) { animationTick.run() }
+                assertTrue(positions.all { it.isEmpty() } && transformations.all { it.isEmpty() } && shownItems.all { it.isEmpty() })
+                verify(exactly = 0) { world.isChunkLoaded(0, 0) }
+                val bounds = ru.arc.paper.api.ArcSceneBounds(world.uid, 0.0, 0.0, 0.0, 16.0, 100.0, 16.0)
+                assertEquals(25.0, service.displays(bounds, 1).single().timeline!!.capturedFrame)
+                val viewer = mockk<Player>()
+                online.add(viewer)
+                service.onPlayerJoin(mockk())
+                assertFrame(25.0, 1)
                 repeat(2) { tick ->
                     animationTick.run()
                     assertFalse(unrelatedWork.isDone)
-                    displays.indices.forEach { slot ->
-                        val expected = CrateAmbientEffectService.frame((tick + 1) * .5, slot, settings.defaults().ambient(), 1)
-                        assertEquals(tick + 1, positions[slot].size)
-                        assertEquals(tick + 1, transformations[slot].size)
-                        val actual = positions[slot].last()
-                        assertEquals(8.5 + expected.x(), actual.x, 1.0e-9)
-                        assertEquals(64.45 + expected.y(), actual.y, 1.0e-9)
-                        assertEquals(8.5 + expected.z(), actual.z, 1.0e-9)
-                        assertEquals(Quaternionf().rotateZ(expected.rotation()), transformations[slot].last().leftRotation)
-                    }
+                    assertFrame(25.0 + (tick + 1) * .5, tick + 2)
                 }
-                verify(exactly = 2) { world.isChunkLoaded(0, 0) }
+                online.clear()
+                repeat(50) { animationTick.run() }
+                assertFrame(26.0, 3)
+                online.add(viewer)
+                service.onPlayerJoin(mockk())
+                assertFrame(51.0, 4)
+                every { world.isChunkLoaded(0, 0) } returns false
+                animationTick.run()
+                assertFrame(51.0, 4)
+                assertTrue(service.displays(bounds, 128).isEmpty())
+                every { world.isChunkLoaded(0, 0) } returns true
+                animationTick.run()
+                assertFrame(52.0, 5)
                 displays.forEach { display ->
                     verify(exactly = 1) { display.teleportDuration = 2 }
                     verify(exactly = 1) { display.interpolationDuration = 2 }
                 }
-                val bounds = ru.arc.paper.api.ArcSceneBounds(world.uid, 0.0, 0.0, 0.0, 16.0, 100.0, 16.0)
                 val captured = service.displays(bounds, 128)
                 assertEquals(8, captured.size)
                 assertEquals(21, captured.first().timeline!!.samples.size)
@@ -163,6 +198,20 @@ class CrateAmbientLegacyCleanupTest {
                 assertEquals(7, service.displays(bounds, 128).size)
                 assertEquals(emptyList<ru.arc.paper.api.ArcSceneDisplay>(), service.displays(
                     ru.arc.paper.api.ArcSceneBounds(UUID(0, 2), 0.0, 0.0, 0.0, 16.0, 100.0, 16.0), 128))
+
+                online.clear()
+                animationTick.run()
+                every { packetDisplays.spawnItem(any(), any()) } returnsMany newDisplays()
+                service.refresh()
+                scheduler.tick()
+                displays.forEach { display -> verify(exactly = 1) { display.remove() } }
+                assertEquals(8, service.displays(bounds, 128).size)
+                positions.forEach { it.clear() }
+                transformations.forEach { it.clear() }
+                shownItems.forEach { it.clear() }
+                online.add(viewer)
+                service.onPlayerJoin(mockk())
+                assertFrame(52.5, 1)
                 service.close()
                 assertEquals(emptyList<ru.arc.paper.api.ArcSceneDisplay>(), service.displays(bounds, 128))
             } finally { service.close() }
