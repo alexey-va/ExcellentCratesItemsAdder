@@ -21,7 +21,10 @@ public final class PeriodicKeyLedger {
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
     private final DurableRecordJournal<PeriodicKeyGrant> grants;
     private final DurableRecordJournal<Notice> notices;
+    // Only unresolved grants need their full inventory witnesses for recovery.
     private final Map<UUID, PeriodicKeyGrant> records = new HashMap<>();
+    private final Map<UUID, Set<UUID>> unresolvedByPlayer = new HashMap<>();
+    private final Map<UUID, PeriodicKeyGrant.State> terminal = new HashMap<>();
     private boolean uncertain;
 
     public PeriodicKeyLedger(Path root) {
@@ -31,38 +34,62 @@ public final class PeriodicKeyLedger {
                 this::encode, bytes -> decode(bytes, Notice.class), value -> Unit.INSTANCE);
         for (var row : grants.loadAll()) {
             if (!row.getRecordId().equals(row.getValue().id().toString())) throw new IllegalStateException("Grant identity mismatch");
-            records.put(row.getValue().id(), row.getValue());
+            cache(row.getValue());
         }
     }
 
-    public synchronized Optional<PeriodicKeyGrant> get(UUID id) { requireHealthy(); return Optional.ofNullable(records.get(id)); }
+    public synchronized Optional<PeriodicKeyGrant> get(UUID id) {
+        requireHealthy();
+        var state = terminal.get(id);
+        if (state == null) return Optional.ofNullable(records.get(id));
+        var stored = grants.loadOrNull(id.toString());
+        if (stored == null || !id.equals(stored.id()) || stored.state() != state) {
+            throw new IllegalStateException("Archived grant identity or state mismatch");
+        }
+        return Optional.of(stored);
+    }
+
+    private void cache(PeriodicKeyGrant grant) {
+        if (grant.state() == PeriodicKeyGrant.State.DELIVERED || grant.state() == PeriodicKeyGrant.State.EXPIRED) {
+            terminal.put(grant.id(), grant.state());
+            if (records.remove(grant.id()) != null) {
+                var ids = unresolvedByPlayer.get(grant.playerId());
+                ids.remove(grant.id());
+                if (ids.isEmpty()) unresolvedByPlayer.remove(grant.playerId());
+            }
+        } else {
+            records.put(grant.id(), grant);
+            unresolvedByPlayer.computeIfAbsent(grant.playerId(), ignored -> new HashSet<>()).add(grant.id());
+        }
+    }
+
     public synchronized Set<UUID> deliveredIds() {
         requireHealthy();
         var result = new HashSet<UUID>();
-        records.forEach((id, value) -> { if (value.state() == PeriodicKeyGrant.State.DELIVERED) result.add(id); });
+        terminal.forEach((id, state) -> { if (state == PeriodicKeyGrant.State.DELIVERED) result.add(id); });
         return Set.copyOf(result);
     }
 
     /** Expired unknown grants have no redeemable value; retire their witnesses before inventory cleanup. */
     public synchronized void expireUnresolved(UUID playerId, long now) {
         requireHealthy();
-        var expired = records.values().stream().filter(record -> record.playerId().equals(playerId)
-                && record.expires() <= now && record.state() != PeriodicKeyGrant.State.DELIVERED
-                && record.state() != PeriodicKeyGrant.State.EXPIRED).toList();
-        for (var record : expired) save(record.withState(PeriodicKeyGrant.State.EXPIRED));
+        var ids = unresolvedByPlayer.get(playerId);
+        if (ids == null) return;
+        for (UUID id : List.copyOf(ids)) {
+            var record = records.get(id);
+            if (record.expires() <= now) save(record.withState(PeriodicKeyGrant.State.EXPIRED));
+        }
     }
 
     public synchronized PeriodicKeyGrant save(PeriodicKeyGrant value) {
         requireHealthy();
-        PeriodicKeyGrant previous = records.get(value.id());
-        if (previous != null && (previous.state() == PeriodicKeyGrant.State.DELIVERED
-                || previous.state() == PeriodicKeyGrant.State.EXPIRED) && !previous.equals(value)) {
+        if (terminal.containsKey(value.id()) && !get(value.id()).orElseThrow().equals(value)) {
             throw new IllegalStateException("Terminal calendar grant cannot be reissued");
         }
         try {
             var readback = grants.commit(value.id().toString(), value);
             if (!value.equals(readback)) throw new IllegalStateException("Grant readback mismatch");
-            records.put(value.id(), readback);
+            cache(readback);
             return readback;
         } catch (RuntimeException failure) { uncertain = true; throw failure; }
     }

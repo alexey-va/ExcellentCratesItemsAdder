@@ -51,7 +51,7 @@ class CrateVisualEditor(
                 headers = null, width = 400, columnWeights = listOf(1)))
             if (saved) add(body("Изменения применены сразу.", SUCCESS))
         }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals",
             title = text("Визуал кейса · ${target.crateId()}", GOLD, bold = true),
             body = body,
@@ -75,7 +75,7 @@ class CrateVisualEditor(
     private fun openHologram(player: Player, target: CrateVisualTarget) {
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
         val value = store.get(anchor).hologram()
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.hologram",
             title = text("Голограмма · ${target.crateId()}", VIOLET, bold = true),
             body = listOf(
@@ -100,7 +100,7 @@ class CrateVisualEditor(
     private fun openHologramText(player: Player, target: CrateVisualTarget, applied: Boolean = false) {
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
         val value = store.get(anchor).hologram()
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.hologram.text",
             title = text("Текст голограммы", VIOLET, bold = true),
             body = listOf(body(if (applied) "Текст сразу обновлён в мире." else "%crate_name% подставляет название этого кейса.", if (applied) SUCCESS else BODY)),
@@ -135,7 +135,7 @@ class CrateVisualEditor(
     private fun openHologramField(player: Player, target: CrateVisualTarget, field: HologramField) {
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
         val value = readHologram(store.get(anchor).hologram(), field)
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.hologram.${field.key}",
             title = text(field.label, VIOLET, bold = true),
             body = listOf(
@@ -211,7 +211,7 @@ class CrateVisualEditor(
             }
         }.toMutableList()
         buttons += button("ambient_fine", "Тонкая настройка ›", GOLD) { openAmbientFine(it.player, target) }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.ambient",
             title = text("Анимация покоя · ${target.crateId()}", VIOLET, bold = true),
             body = listOf(body(
@@ -229,7 +229,7 @@ class CrateVisualEditor(
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
         val current = store.get(anchor)
         val value = current.ambient()
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.ambient.fine",
             title = text("Тонкая настройка", VIOLET, bold = true),
             body = listOf(body(
@@ -294,7 +294,7 @@ class CrateVisualEditor(
             .let { PaperDialogNavigation.previous(it, it.label) }
         if (page + 1 < pages) buttons += button("shell_next", "Следующая страница", WHITE) { openShells(it.player, target, page + 1) }
             .let { PaperDialogNavigation.next(it, it.label) }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.shell",
             title = text("Корпус · ${target.crateId()}", GOLD, bold = true),
             body = listOf(body("Замена происходит на месте. ↗ означает, что найдена парная открытая модель.")),
@@ -337,7 +337,7 @@ class CrateVisualEditor(
 
     private fun openDeleteConfirmation(player: Player, target: CrateVisualTarget) {
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.delete",
             title = text("Удалить сундук?", DANGER, bold = true),
             body = listOf(
@@ -447,7 +447,7 @@ class CrateVisualEditor(
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
         val current = store.get(anchor)
         val value = current.roulette()
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.visuals.roulette",
             title = text("Рулетка · ${target.crateId()}", VIOLET, bold = true),
             body = listOf(body(if (saved) "Сохранено. Новая геометрия сработает при следующем открытии." else "Положение считается от центра сундука. Интервал задаёт общую ширину ленты.", if (saved) SUCCESS else BODY)),

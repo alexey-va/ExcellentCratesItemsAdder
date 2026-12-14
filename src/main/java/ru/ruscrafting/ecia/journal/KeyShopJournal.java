@@ -64,8 +64,9 @@ public final class KeyShopJournal {
     /** Reloads the durable head and rejects stale or duplicate state transitions. */
     public synchronized Purchase transition(UUID id, int expectedRevision, State next,
             String reason, long now) {
-        Purchase current = load().stream().filter(record -> record.id().equals(id)).findFirst()
-                .orElseThrow(() -> new IllegalStateException("Unknown key sale " + id));
+        Purchase current = journal.loadOrNull(id.toString());
+        if (current == null) throw new IllegalStateException("Unknown key sale " + id);
+        if (!id.equals(current.id())) throw new IllegalStateException("Key sale journal identity mismatch");
         if (current.revision() != expectedRevision) {
             throw new IllegalStateException("Stale key sale revision " + expectedRevision);
         }

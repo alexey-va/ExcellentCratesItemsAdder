@@ -23,6 +23,19 @@ class CrateAmbientEffectServiceTest {
     );
 
     @Test
+    void viewerMarginIncludesEveryPresetAtMaximumRadiusAndItemCount() {
+        for (String preset : PRESETS) {
+            var visual = new CrateVisualSettingsStore.Ambient(preset, 8, 3.0, 4.0, 3f, 3, 20f);
+            for (int tick = 0; tick < 200; tick++) {
+                for (int slot = 0; slot < 8; slot++) {
+                    var frame = CrateAmbientEffectService.frame(tick * .5, slot, visual, 12);
+                    assertTrue(Math.hypot(frame.x(), frame.z()) <= CrateAmbientEffectService.ORBIT_MARGIN, preset);
+                }
+            }
+        }
+    }
+
+    @Test
     void everyPresetKeepsActualPreviewOutsideTheChest() {
         for (String preset : PRESETS) {
             var visual = new CrateVisualSettingsStore.Ambient(preset, 5, 1.35, 1.05, .7f, 1, 20f);

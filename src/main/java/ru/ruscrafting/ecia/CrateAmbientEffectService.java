@@ -14,6 +14,9 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerPortalEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -67,6 +70,8 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private static final int BASE_PERIOD_FRAMES = 50;
     /** One logical frame used to take two ticks; retain that phase speed at one-tick sampling. */
     private static final double FRAME_STEP = .5;
+    // The widest configured trajectory (CONVEYOR) stays within six horizontal blocks.
+    static final double ORBIT_MARGIN = 8.0;
 
     private final ArcExcellentCratesPlugin plugin;
     private final CrateVisualSettingsStore settings;
@@ -80,7 +85,6 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private final BukkitTask animationTask;
     private Map<String, RewardPool> rewardsByCrate = Map.of();
     private double frame;
-    private boolean framesSuspended;
     private boolean closed;
     private boolean initialized;
     private boolean reconcilePending;
@@ -338,35 +342,73 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private void animate() {
         if (closed) return;
         frame += FRAME_STEP; // Public scene snapshots keep time even on an empty server.
-        framesSuspended = plugin.getServer().getOnlinePlayers().isEmpty();
-        if (!framesSuspended) updateDisplays(frame);
+        updateDisplays();
     }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         // The packet owner can capture the first viewer before our next animation tick.
-        if (framesSuspended) {
-            framesSuspended = false;
-            updateDisplays(frame);
-        }
+        if (!closed) updateDisplays();
     }
 
-    private void updateDisplays(double frameTime) {
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        warmDestination(event.getTo());
+    }
+
+    // Portal and respawn use separate handler lists on Paper.
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPortal(PlayerPortalEvent event) {
+        warmDestination(event.getTo());
+    }
+
+    @EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void onRespawn(PlayerRespawnEvent event) {
+        warmDestination(event.getRespawnLocation());
+    }
+
+    private void warmDestination(Location destination) {
+        if (!closed && !orbits.isEmpty() && destination != null) updateDisplays(List.of(destination));
+    }
+
+    private void updateDisplays() {
+        if (orbits.isEmpty()) return;
+        var players = plugin.getServer().getOnlinePlayers();
+        if (players.isEmpty()) return;
+        var viewers = new ArrayList<Location>(players.size());
+        for (var player : players) viewers.add(player.getLocation());
+        updateDisplays(viewers);
+    }
+
+    private static boolean nearViewer(Orbit orbit, World world, List<Location> viewers) {
+        double range = orbit.displays().getFirst().getViewRange() * 64.0 + ORBIT_MARGIN;
+        for (Location viewer : viewers) {
+            if (viewer.getWorld() != world) continue;
+            double dx = viewer.getX() - orbit.anchor().getX() - .5;
+            double dz = viewer.getZ() - orbit.anchor().getZ() - .5;
+            if (dx * dx + dz * dz <= range * range) return true;
+        }
+        return false;
+    }
+
+    private void updateDisplays(List<Location> viewers) {
         // Pose authoring is one coherent frame; the renderer budgets native capture and packet delivery.
         for (Map.Entry<Anchor, Orbit> entry : orbits.entrySet()) {
             Orbit orbit = entry.getValue();
             World world = orbit.anchor().getWorld();
-            if (world == null || !world.isChunkLoaded(orbit.anchor().getBlockX() >> 4,
+            if (world == null || !nearViewer(orbit, world, viewers) || !world.isChunkLoaded(orbit.anchor().getBlockX() >> 4,
                     orbit.anchor().getBlockZ() >> 4)) continue;
             boolean hidden = paused.contains(entry.getKey());
             for (int slot = 0; slot < orbit.displays().size(); slot++) {
                 PacketItemDisplay display = orbit.displays().get(slot);
                 if (!display.isValid()) continue;
                 if (hidden) {
+                    if (orbit.rewardIndices()[slot] == -1) continue;
                     display.teleport(orbit.anchor().clone().add(.5, .45, .5));
                     display.setTransformation(transformation(.01F, 0.0F, orbit.presentation()));
+                    orbit.rewardIndices()[slot] = -1;
                 } else {
-                    Frame next = frame(frameTime, slot, orbit.visual(), orbit.rewards().size());
+                    Frame next = frame(frame, slot, orbit.visual(), orbit.rewards().size());
                     if (orbit.rewardIndices()[slot] != next.rewardIndex() + 1) {
                         display.setItemStack(orbit.rewards().get(next.rewardIndex()).clone());
                         orbit.rewardIndices()[slot] = next.rewardIndex() + 1;

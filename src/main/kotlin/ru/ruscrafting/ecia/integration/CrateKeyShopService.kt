@@ -223,7 +223,7 @@ class CrateKeyShopService(
                 )),
             ) { openConfirmation(it.player, offer.crateId, offer.price) }
         }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.keyshop.catalog",
             title = locale.render("key-shop.title", player, emptyMap()),
             body = listOf(DialogTables.framedBody(locale.render("key-shop.body", player, emptyMap()), frame = DialogTables.Frame.LEGENDARY, width = 400)),
@@ -240,7 +240,7 @@ class CrateKeyShopService(
             return
         }
         var confirmed = false
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.keyshop.confirm",
             title = locale.render("key-shop.confirm-title", player, emptyMap()),
             body = listOf(DialogTables.filledBody(rows = listOf(listOf(locale.render("key-shop.confirm-body", player, mapOf(

@@ -130,7 +130,7 @@ internal class ArcCrateCommand(
     }
 
     private fun openRoot(player: Player) {
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin",
             title = text("Управление кейсами", NamedTextColor.GOLD, true),
             body = listOf(DialogTables.framedBody(text(
@@ -178,7 +178,7 @@ internal class ArcCrateCommand(
             message(player, "placement.no-pools")
             return
         }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin.place.pool",
             title = text("Установить кейс", NamedTextColor.GOLD, true),
             body = listOf(PaperDialogBody(text(
@@ -222,7 +222,7 @@ internal class ArcCrateCommand(
         if (page + 1 < pages) buttons += button("models_next", "Следующая страница", NamedTextColor.BLUE) {
             openModels(it.player, target, crate, page + 1)
         }.let { PaperDialogNavigation.next(it, it.label) }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin.place.model",
             title = text(crate.id, NamedTextColor.LIGHT_PURPLE, true),
             body = listOf(PaperDialogBody(text(
@@ -305,7 +305,7 @@ internal class ArcCrateCommand(
         if (page + 1 < pages) buttons += button("keys_next", "Следующая страница", NamedTextColor.BLUE) {
             openKeys(it.player, page + 1)
         }.let { PaperDialogNavigation.next(it, it.label) }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin.keys",
             title = text("Выдать ключ", NamedTextColor.GOLD, true),
             body = listOf(PaperDialogBody(text(
@@ -342,7 +342,7 @@ internal class ArcCrateCommand(
             ), 468))
             error?.let { add(PaperDialogBody(text(it, NamedTextColor.RED), 468)) }
         }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin.key.grant",
             title = text("Доставка ключа", NamedTextColor.LIGHT_PURPLE, true),
             body = body,
@@ -390,7 +390,7 @@ internal class ArcCrateCommand(
 
     private fun openGrantComplete(player: Player, request: KeyGrantRequest) {
         val server = checkNotNull(request.server) { "Dialog grants always select an explicit backend" }
-        dialogs.open(player, PaperDialogScreen(
+        dialogs.openInFlow(player, PaperDialogScreen(
             id = "arc-excellent-crates.admin.key.sent",
             title = text("Заявка отправлена", NamedTextColor.GREEN, true),
             body = listOf(PaperDialogBody(text(

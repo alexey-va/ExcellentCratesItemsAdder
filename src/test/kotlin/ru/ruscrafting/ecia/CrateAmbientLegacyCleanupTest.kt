@@ -160,6 +160,7 @@ class CrateAmbientLegacyCleanupTest {
                 val bounds = ru.arc.paper.api.ArcSceneBounds(world.uid, 0.0, 0.0, 0.0, 16.0, 100.0, 16.0)
                 assertEquals(25.0, service.displays(bounds, 1).single().timeline!!.capturedFrame)
                 val viewer = mockk<Player>()
+                every { viewer.location } answers { anchor.clone() }
                 online.add(viewer)
                 service.onPlayerJoin(mockk())
                 assertFrame(25.0, 1)
@@ -212,6 +213,35 @@ class CrateAmbientLegacyCleanupTest {
                 online.add(viewer)
                 service.onPlayerJoin(mockk())
                 assertFrame(52.5, 1)
+                every { viewer.location } returns Location(world, 500.0, 64.0, 500.0)
+                repeat(6) { animationTick.run() }
+                every { viewer.location } returns Location(mockk<World>(), 8.0, 64.0, 8.0)
+                repeat(4) { animationTick.run() }
+                assertFrame(52.5, 1)
+                assertEquals(57.5, service.displays(bounds, 1).single().timeline!!.capturedFrame)
+                val teleport = mockk<org.bukkit.event.player.PlayerTeleportEvent>()
+                every { teleport.to } returns anchor
+                service.onTeleport(teleport)
+                assertFrame(57.5, 2)
+                every { viewer.location } answers { anchor.clone() }
+                service.setOpening(anchor, true)
+                repeat(4) { animationTick.run() }
+                assertTrue(positions.all { it.size == 3 }, "Only one hide pose per opening")
+                service.setOpening(anchor, false)
+                animationTick.run()
+                assertFrame(60.0, 4)
+
+                every { viewer.location } returns Location(world, 500.0, 64.0, 500.0)
+                animationTick.run()
+                val portal = mockk<org.bukkit.event.player.PlayerPortalEvent>()
+                every { portal.to } returns anchor
+                service.onPortal(portal)
+                assertFrame(60.5, 5)
+                animationTick.run()
+                val respawn = mockk<org.bukkit.event.player.PlayerRespawnEvent>()
+                every { respawn.respawnLocation } returns anchor
+                service.onRespawn(respawn)
+                assertFrame(61.0, 6)
                 service.close()
                 assertEquals(emptyList<ru.arc.paper.api.ArcSceneDisplay>(), service.displays(bounds, 128))
             } finally { service.close() }

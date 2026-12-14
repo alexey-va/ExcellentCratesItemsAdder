@@ -38,6 +38,27 @@ class KeyShopJournalTest : FunSpec({
         }
     }
 
+    test("a transition checks the exact durable id and revision without reading unrelated sales") {
+        val root = Files.createTempDirectory("ecia-key-sale-transition-")
+        try {
+            val journal = KeyShopJournal(root)
+            val player = UUID.randomUUID()
+            val id = UUID.randomUUID()
+            val other = UUID.randomUUID()
+            journal.prepare(Purchase.prepared(id, player, "case_daily", "daily", 3, 1_000))
+            val storage = root.resolve("key-shop-sales")
+            Files.writeString(storage.resolve("$other.json"), "invalid unrelated record")
+            val charged = journal.transition(id, 0, State.CHARGE_ATTEMPTED, "charge_attempted", 1_001)
+            charged.revision() shouldBe 1
+            shouldThrow<IllegalStateException> { journal.transition(id, 0, State.CHARGED, "charged", 1_002) }
+            Files.copy(storage.resolve("$id.json"), storage.resolve("$other.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            shouldThrow<IllegalStateException> { journal.transition(other, 1, State.CHARGED, "charged", 1_002) }
+            shouldThrow<IllegalStateException> { journal.load() }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     test("a definitive provider rejection is terminal and permits a later purchase") {
         val directory = Files.createTempDirectory("ecia-key-sale-rejected-")
         try {
