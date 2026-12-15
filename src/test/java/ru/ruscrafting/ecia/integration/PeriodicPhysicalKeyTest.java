@@ -22,7 +22,7 @@ class PeriodicPhysicalKeyTest {
             Instant now = Instant.parse("2026-09-25T12:00:00Z");
             var window = PeriodicVirtualOpening.window(PeriodicVirtualOpening.Period.DAILY, now, MOSCOW);
             var itemsAdderId = new NamespacedKey("itemsadder", "vinland_animated_weapon_key");
-            var nativeId = NamespacedKey.fromString("excellentcrates:key_id");
+            var nativeId = NamespacedKey.fromString("excellentcrates:crate_key.id");
             ItemStack template = new ItemStack(Material.PAPER);
             template.editMeta(meta -> {
                 meta.setCustomModelData(12236);
@@ -42,7 +42,7 @@ class PeriodicPhysicalKeyTest {
             assertEquals(PeriodicVirtualOpening.Period.DAILY, identity.period());
             assertEquals(PeriodicVirtualOpening.openingId(OWNER, "case_daily", window.period(), window), identity.id());
             assertFalse(key.getItemMeta().getPersistentDataContainer().has(nativeId, PersistentDataType.STRING),
-                    "the auto key must not be accepted by ExcellentCrates' native key matcher");
+                    "an automatic key must not be accepted as an ordinary key");
             assertEquals("elitecreatures:vinland_animated_weapon-key",
                     key.getItemMeta().getPersistentDataContainer().get(itemsAdderId, PersistentDataType.STRING));
             assertEquals(12236, key.getItemMeta().getCustomModelData());
@@ -147,7 +147,7 @@ class PeriodicPhysicalKeyTest {
                     "case_daily", "daily_key", currentWeekly);
             assertHeldKeyIsUntouched(player, weekly, "case_daily", PeriodicVirtualOpening.Period.DAILY, now);
 
-            var nativeKeyId = NamespacedKey.fromString("excellentcrates:key_id");
+            var nativeKeyId = NamespacedKey.fromString("excellentcrates:crate_key.id");
             ItemStack paid = new ItemStack(Material.PAPER);
             paid.editMeta(meta -> meta.getPersistentDataContainer().set(nativeKeyId,
                     PersistentDataType.STRING, "paid_key"));

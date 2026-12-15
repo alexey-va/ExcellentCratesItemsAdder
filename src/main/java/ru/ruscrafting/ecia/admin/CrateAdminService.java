@@ -135,7 +135,7 @@ public final class CrateAdminService {
             return failed(before, repaired, after.reasons(), "Post-repair readback is not healthy");
         }
         return new CrateRepairResult(CrateRepairResult.Status.REPAIRED, before, after, repaired,
-                after.reasons(), "Native IA furniture and EC binding were rebuilt");
+                after.reasons(), "Furniture was restored and crate visuals refreshed");
     }
 
     private CrateInspection inspectDescriptor(AdminCrateDescriptor descriptor, String expectedModel,

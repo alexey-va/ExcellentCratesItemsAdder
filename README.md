@@ -1,41 +1,38 @@
 # ArcExcellentCrates
 
-Paper addon for [ExcellentCrates](https://github.com/nulli0n/ExcellentCrates-spigot)
-and ItemsAdder. It protects furniture used as crate anchors, including creative
-left clicks, and provides animated weighted rolls with durable recovery.
+Standalone Paper plugin for placed crates, weighted rolls, physical keys,
+the key shop and durable recovery. The plugin owns the catalog and its anchors.
 
 ## Requirements
 
-- Paper/Purpur 1.21.11 and Java 25
-- PacketEvents **2.12.1**
-- ExcellentCrates **6.6.1**, NightCore **2.16.4**
-- ItemsAdder 4.x (deployment target: 4.0.18)
-- ARC 1.4.64 or later with `ArcItemMaterializer` for managed reward pools
-- RedisEconomy 4.5.13 for the optional premium-token key merchant
+- Paper/Purpur 1.21.11 or 26.3, Java 25 bytecode
+- ArcCore, PacketEvents and ARC with the shared item materializer
+- ItemsAdder for catalogs using custom models and furniture
+- RedisEconomy for the premium-token key merchant and HuskSync when inventories are shared
 
-ExcellentCrates and ItemsAdder are not bundled. The managed interaction adapter
-targets the verified ExcellentCrates 6.6.1 listener contract and rejects an
-unexpected listener layout. The build verifies the official EC binary SHA-256.
+## Installation and migration from 0.14
 
-## Protection and installation
+1. On the catalog owner (Spawn), copy the contents of `ExcellentCrates/crates`
+   and `ExcellentCrates/keys` to the corresponding directories in
+   `plugins/ArcExcellentCrates/`. Keep every ID, anchor and weight. Keep the
+   existing `features.yml`, visuals, shop, openings and periodic-key journals.
+2. Install compatible ARC, ArcRanks and ArcCasino builds that read
+   `CrateLocationService`. Replace the old provider in the ARC reward catalog.
+   Remove the ExcellentCrates JAR from the active plugin root before starting
+   the new owner. Its saved files can be retained for rollback. Neither
+   ExcellentCrates nor NightCore is needed by ArcExcellentCrates.
+3. On receiver backends (Survival) keep both catalog directories absent. They
+   fetch templates and reward information over Redis. Copying an issuing
+   catalog there would create an independent ledger.
+4. After restart check the protected position count, loaded cases, recovery
+   backlog, preview, and an existing physical key. For catalog file changes
+   reload the plugin as a unit. The owner rejects conflicting definitions,
+   duplicate positions and incomplete key catalogs at startup.
 
-Place the plugin JAR in `plugins/` and restart. All ExcellentCrates
-crate files are checked every five seconds. Byte-identical files reuse their
-parsed `Block.Positions`; content changes are detected even when file size and
-timestamp stay unchanged. Deleted, unreadable or invalid files lose their cached
-positions on the next refresh. Matching furniture
-entities are protected; ordinary furniture is unaffected. Left click opens the
-crate preview. Shift + left-click opens the per-anchor visual editor for an
-administrator. The old `/ecia` command is not registered.
-
-The addon does not intercept or alias ExcellentCrates `/case`. Its standalone
-`/arc-crate` administrator center opens placement and key-delivery flows. New
-placement chooses any loaded reward pool, then a vanilla chest, trapped chest,
-barrel, Ender Chest, or an ItemsAdder furniture model whose id identifies an
-actual chest. The per-anchor editor can remove one installed chest after an
-explicit confirmation without deleting its reward pool or keys. The target is
-the empty block adjacent to the face under the crosshair. The native namespaced
-ExcellentCrates command remains available without forking ExcellentCrates.
+Left-click previews a placed case. Right-click opens it. An administrator
+can Shift + left-click to edit its appearance or remove one confirmed anchor.
+`/arc-crate` places a vanilla chest, trapped chest, barrel, Ender Chest or
+ItemsAdder furniture on the empty block next to the selected face.
 
 `/cratekeys` opens the spawn merchant's native Paper dialog for ordinary
 physical keys. `key-shop.yml` ships disabled; its `world`, `anchor`,
@@ -87,15 +84,16 @@ those fixtures through the ops workspace's shared Minecraft renderer, using
 an official 1.21.11 client JAR, the current server pack and matching Faithful32.
 It records input hashes and checks every rendered line against chat width.
 These images are offline previews; native-client acceptance is a separate check.
-Newly issued physical keys use the configured ExcellentCrates key name while
-preserving their native key identity and ItemsAdder model metadata. Existing
+Issued keys retain the configured name, ItemsAdder model and the historical
+string marker `excellentcrates:crate_key.id`. Existing
 ordinary keys already held by players are not rewritten.
 Enabled managed reward pools are checked again four ticks after server-load completion,
 after PlayerParticles 8.13's three-tick preset parser. This lifecycle-owned retry
 includes late reward providers even when the early enable pass succeeded.
 Catalog loading records reward identities without preparing or archiving every
-reward. Each new opening and pool preview reads the current ExcellentCrates
-reward list and weights, so additions and removals apply to subsequent openings.
+reward. Each opening and preview captures current models from the validated
+catalog. An ItemsAdder data load refreshes the available pools without
+interrupting a running reel.
 Only the selected reward is prepared from the current ARC catalog at claim time.
 Its resulting items are recorded before inventory delivery; a retry reuses that
 receipt. Legacy pending recipes remain readable, and an unavailable provider
@@ -149,7 +147,7 @@ journal; it never rolls again while moving or when the item is delivered.
 An individual case can set `free-open-period: daily` or `weekly` in
 `features.yml`. Calendar windows use `free-open-time-zone` (default
 `Europe/Moscow`); weeks reset on Monday. One attempt is available per player and
-window. The addon automatically grants one physical key to players from Peasant
+window. The plugin automatically grants one physical key to players from Peasant
 (rank 2) after a random 5–5½ minutes of active play in the same issuing-server
 connection. The wait starts after inventory recovery and pauses during AFK, death
 or a minute of inactivity. Disconnecting or switching servers starts a fresh wait
@@ -163,8 +161,8 @@ Expired keys from storage cannot open a case: using one in the main hand removes
 it and shows an expiry notice, without spending another key or starting a roll.
 Any unresolved inventory receipt is resumed before this removal. Other owners'
 keys and the other cadence are not reclaimed by renewal. Native appearance is preserved, but
-the native ExcellentCrates key marker is replaced with the addon's period identity
-so another native/unmanaged opener cannot ignore expiry. Ordinary admin/paid keys
+the ordinary key marker is removed. Older keys with both markers always
+use the owner, expiry and spent-ID checks. Ordinary admin/paid keys
 keep their existing behavior. Holding an actual valid key highlights its case.
 
 `PeriodicKeysService` owns the online schedule and daily notification gate;
@@ -187,20 +185,19 @@ The configured authority is the spawn server; no second issuing backend should
 be enabled. Include both periodic directories in the same backup as `openings/`.
 
 Players open and preview a crate directly at its pedestal; `ecia.use` is granted
-by default and crate-specific native permissions still apply. Rewards enter the inventory as real items, including
+by default. Rewards enter the inventory as real items, including
 fresh redeemable ARC vouchers. No reward command is interpreted as proof of
 delivery. A full inventory preserves the pending opening; free slots and
 right-click a crate again to retry delivery.
 
 ## Current rewards and recovery
 
-Every reload reads the currently loaded native reward list and rebuilds the
-managed pool from it. A bad reward is reported at error level and omitted from
-that case; the other rewards remain usable. There is no immutable season pool
-and no reward drift gate. Ordinary physical keys are matched by the native key id, so
-legacy `ecia:season` metadata is ignored for new openings.
+Every reload rebuilds the pool from the local catalog. If a preview or
+key model cannot be resolved, the entire affected pool is unavailable until
+the model is restored. The other weights stay unchanged. Ordinary keys
+are matched by ID across legacy `ecia:season` values.
 
-The addon durably records an opening before key debit and records the exact
+The plugin durably records an opening before key debit and records the exact
 reward payload before delivery. Exact inventory preimages and saved player
 receipts distinguish committed actions from actions proven not to have happened.
 An uncertain disk/player-save result enters review and blocks replay of that
@@ -214,7 +211,7 @@ player data; a newer receipt can leave an older review for operator resolution.
 The console-only `arc-crate resolve <opening-uuid>` closes a reviewed reward only
 after its exact reward has been compensated through native issuance; it grants
 no items itself. Keep both
-the addon data directory and ARC's `data/reward-physical-archive` in backups.
+the plugin data directory and ARC's `data/reward-physical-archive` in backups.
 Journal I/O failures remain fail-closed across settings reloads; after repairing
 storage, restart the plugin runtime to reload and reconcile the journal. Never
 delete a journal to reset a player's quota or clear an uncertain delivery.
@@ -238,18 +235,16 @@ See the [balance assessment](docs/mail-inactivity-expiry-20261103.json) and
 After the first `EXPIRED` record, any rollback build must understand that stage;
 older binaries cannot decode the new terminal record.
 
-Removing an anchor uses ExcellentCrates' native position mutators because its
-position getter returns a copy. Idle displays and holograms also stop rendering
-when the saved point no longer contains a block or ItemsAdder furniture; this
-does not destructively remove the saved point.
+Placement and removal reserve the selected position, keep the chunk loaded
+and validate the catalog before an atomic YAML replacement. On a write failure
+the editor checks ownership before reverting the visual shell. The world and
+filesystem save separately. After a hard crash inspect the shell against
+`Block.Positions` before repairing it.
 
-Managed cases support exactly one enabled physical key cost and one supported
-ARC reward or native key-give command per prize. Native cooldowns, milestones,
-extra post-open commands and restricted rewards are logged and the affected
-case/reward is skipped, while valid rewards remain available.
-Use the placed furniture to open these cases. Native free/forced
-open commands and portable crate items are rejected because their additional
-cost semantics are outside the journal contract.
+A case has one physical key cost. A reward refers to an ARC catalog entry
+or a physical key grant. Legacy command strings are parsed into those two
+types and never dispatched as console commands. Unsupported cooldowns,
+milestones, post-open actions and permission rules fail catalog validation.
 
 ## Administration
 
@@ -259,18 +254,16 @@ granting a physical key. The key flow selects a loaded key, player, amount from
 1 to 64, and exactly one backend from `key-delivery.backends`. ARC `/x` waits
 briefly for that player on the selected backend. The source serializes the exact
 physical key item, so the lightweight
-receiver can deliver it on a backend that does not run ExcellentCrates. Requests
+receiver can deliver it on a backend without a local catalog. Requests
 are never broadcast or retried automatically. The direct form is also available
 as `/arc-crate key player key [amount] [server]`. Amount defaults to `1`, and
 omitting the server grants the key on the backend where the command is run.
 
-In the managed case preview, an administrator with `ecia.admin` can ordinary
-left-click a displayed reward to issue it once through native
-`CrateManager.giveReward`, without spending a key. The action belongs to the
-same `EciaMenuScreens` preview opened from each managed physical case and is
-handled by `ManagedCratesService`. Sorting and pagination retain the selected
-reward identity; permission and native reward ownership are checked again at
-issuance. Other clicks and stale previews do not grant rewards.
+An administrator with `ecia.admin` can left-click a displayed reward to
+materialize it through the same provider as regular openings. This action
+checks permission, generation, reward identity and inventory space again
+before giving the complete reward. It consumes no key and leaves existing
+delivery receipts intact. Other clicks and stale previews grant nothing.
 
 Shift + left-click changes the stationary animation, roulette audience and
 geometry, hologram, or physical vanilla/ItemsAdder shell without moving the
@@ -302,8 +295,8 @@ possibly different catalogue.
 
 `keyTemplateAsync(keyId)` returns one detached ordinary physical key from the
 current native key factory. It does not give a player an item, consume a key,
-open a case, or issue an owner-bound periodic key. Nodes without native
-ExcellentCrates use `CrateReadNetwork` to request current data from Spawn.
+open a case, or issue an owner-bound periodic key. Nodes without a local
+catalog use `CrateReadNetwork` to request current data from Spawn.
 Capture, item serialization and destination decoding run on Paper; the shared
 core request/reply channel bounds requests to 32 and expires replies after
 10 seconds. Unavailable sources return empty snapshots or a null key, never
@@ -313,11 +306,9 @@ Focused transport checks:
 
 ```bash
 ./gradlew :test --tests ru.ruscrafting.ecia.CrateReadNetworkTest
-./gradlew :integrationTest --tests ru.ruscrafting.ecia.CrateReadNetworkIntegrationTest
 ```
 
-The integration check uses the canonical `RedisTestService`; local Colima needs
-the environment documented in arc-core's `docs/integration-testing.md`.
+The CI integration job runs `CrateReadNetworkIntegrationTest` against Redis.
 
 ## Building
 

@@ -23,7 +23,7 @@ public interface AdminCrateGateway {
 
     SpawnReceipt spawnExpectedFurniture(CratePosition position, String expectedModel);
 
-    /** Re-indexes native EC positions and recreates its configured hologram. */
+    /** Refreshes visuals after the missing physical shell has been restored. */
     void rebuildNativeBinding(String crateId);
 
     /**

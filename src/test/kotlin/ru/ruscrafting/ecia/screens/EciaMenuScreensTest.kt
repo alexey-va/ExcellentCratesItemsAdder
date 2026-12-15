@@ -33,9 +33,9 @@ import ru.ruscrafting.ecia.roll.RewardDefinition
 import ru.ruscrafting.ecia.journal.OpeningRecord
 import ru.ruscrafting.ecia.inventory.NativeItemPayload
 import ru.ruscrafting.ecia.integration.ManagedPoolPreviewRewardGrant
-import su.nightexpress.excellentcrates.api.crate.Reward
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
+import ru.ruscrafting.ecia.catalog.Reward
+import ru.ruscrafting.ecia.catalog.CrateCatalog
+import ru.ruscrafting.ecia.catalog.Crate
 import java.util.IdentityHashMap
 import java.util.UUID
 import java.nio.file.Files
@@ -200,7 +200,7 @@ class EciaMenuScreensTest {
         val rewards = (1..45).map { index -> namedReward("reward-$index", index.toDouble(), "Приз $index", index) }
         val pool = PoolSnapshot("case_weekly", "current", rewards, 1, 0)
         val screens = EciaMenuScreens(configuration)
-        val manager = mockk<CrateManager>()
+        val manager = mockk<CrateCatalog>()
         val crate = mockk<Crate>()
         val nativeReward = mockk<Reward>()
         val replacementReward = mockk<Reward>()
@@ -213,10 +213,8 @@ class EciaMenuScreensTest {
         every { crate.hasPermission(player) } returns true
         every { crate.getReward("reward-18") } answers { currentNativeReward }
         every { nativeReward.id } returns "reward-18"
-        every { nativeReward.crate } returns crate
         every { replacementReward.id } returns "reward-18"
-        every { replacementReward.crate } returns crate
-        every { manager.giveReward(player, nativeReward) } just Runs
+        val grants = mutableListOf<RewardDefinition>()
         val displayedRewards = IdentityHashMap<RewardDefinition, Reward>().apply {
             put(rewards[17], nativeReward)
         }
@@ -231,6 +229,7 @@ class EciaMenuScreensTest {
             currentGeneration = { currentGeneration },
             isReady = { true },
             hasAdminPermission = { admin },
+            deliver = { grants += it },
             auditAttempt = { playerId, crateId, rewardId ->
                 auditAttempts += Triple(playerId, crateId, rewardId)
             },
@@ -265,7 +264,7 @@ class EciaMenuScreensTest {
             click(ClickType.LEFT)
 
             assertEquals(listOf(Triple(player.uniqueId, "case_weekly", "reward-18")), auditAttempts)
-            verify(exactly = 1) { manager.giveReward(player, nativeReward) }
+            assertEquals(listOf(rewards[17]), grants)
 
             admin = false
             click(ClickType.LEFT)
@@ -278,7 +277,7 @@ class EciaMenuScreensTest {
             currentNativeReward = nativeReward
             currentManager = mockk(relaxed = true)
             click(ClickType.LEFT)
-            verify(exactly = 1) { manager.giveReward(player, nativeReward) }
+            assertEquals(listOf(rewards[17]), grants)
             assertEquals(1, auditAttempts.size)
 
             currentManager = manager
@@ -286,7 +285,7 @@ class EciaMenuScreensTest {
             val nonAdmin = screens.openPoolPreview(runtime, player, pool)
             assertFalse(nonAdmin.inventory.getItem(0) == null)
             click(ClickType.LEFT)
-            verify(exactly = 1) { manager.giveReward(player, nativeReward) }
+            assertEquals(listOf(rewards[17]), grants)
         } finally {
             runtime.close()
         }

@@ -9,8 +9,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.persistence.PersistentDataType;
 import ru.ruscrafting.ecia.CratePosition;
-import su.nightexpress.excellentcrates.crate.CrateManager;
-import su.nightexpress.excellentcrates.crate.impl.Crate;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -25,9 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Paper-thread gateway backed by the native ExcellentCrates and ItemsAdder
- * APIs. The adapter is deliberately kept in this package so the rest of the
- * addon does not acquire an ItemsAdder compile-time dependency.
+ * Paper-thread gateway backed by the crate catalog and optional ItemsAdder API.
  *
  * <p>The default constructor resolves the exact public
  * {@code dev.lone.itemsadder.api.CustomFurniture} methods once. It does not
@@ -58,16 +55,13 @@ public final class NativeAdminCrateGateway implements AdminCrateGateway {
     private static final NamespacedKey COMPLEX_FURNITURE_KEY =
             new NamespacedKey("itemsadder", "complex_furniture");
 
-    private final CrateManager crateManager;
+    private final CrateCatalog catalog;
+    private final Runnable refreshVisuals;
     private final FurnitureBridge furniture;
     private final GroundingProvider grounding;
 
-    /**
-     * Production constructor. It uses a cached reflection binding because the
-     * addon deliberately compiles without the optional ItemsAdder API jar.
-     */
-    public NativeAdminCrateGateway(CrateManager crateManager, GroundingProvider grounding) {
-        this(crateManager, ReflectiveFurnitureBridge.create(), grounding);
+    public NativeAdminCrateGateway(CrateCatalog catalog, GroundingProvider grounding, Runnable refreshVisuals) {
+        this(catalog, ReflectiveFurnitureBridge.create(), grounding, refreshVisuals);
     }
 
     /**
@@ -75,17 +69,17 @@ public final class NativeAdminCrateGateway implements AdminCrateGateway {
      * bridge is expected to call native IA API methods and to return the root
      * entity of the furniture instance.
      */
-    public NativeAdminCrateGateway(CrateManager crateManager, FurnitureBridge furniture,
-            GroundingProvider grounding) {
-        this.crateManager = Objects.requireNonNull(crateManager, "crateManager");
+    public NativeAdminCrateGateway(CrateCatalog catalog, FurnitureBridge furniture,
+            GroundingProvider grounding, Runnable refreshVisuals) {
+        this.catalog = Objects.requireNonNull(catalog, "catalog");
+        this.refreshVisuals = Objects.requireNonNull(refreshVisuals, "refreshVisuals");
         this.furniture = Objects.requireNonNull(furniture, "furniture");
         this.grounding = Objects.requireNonNull(grounding, "grounding");
     }
 
     @Override
     public Optional<AdminCrateDescriptor> findCrate(String crateId) {
-        Crate crate = crateManager.getCrateById(crateId);
-        return crate == null ? Optional.empty() : Optional.of(ExcellentCratesDescriptorFactory.from(crate));
+        return Optional.ofNullable(catalog.getCrateById(crateId)).map(AdminCrateDescriptor::from);
     }
 
     @Override
@@ -145,16 +139,11 @@ public final class NativeAdminCrateGateway implements AdminCrateGateway {
 
     @Override
     public void rebuildNativeBinding(String crateId) {
-        Crate crate = crateManager.getCrateById(crateId);
-        if (crate == null) {
+        if (catalog.getCrateById(crateId) == null) {
             throw new IllegalArgumentException("Unknown crate: " + crateId);
         }
-        // These are the native EC 6.6.1 operations used when a crate position
-        // is edited. Hologram recreation is intentionally last, after the
-        // position index has been rebuilt.
-        crateManager.removeCratePositions(crate);
-        crateManager.addCratePositions(crate);
-        crate.recreateHologram();
+        // Repair changes only the shell at an already registered position.
+        refreshVisuals.run();
     }
 
     private CarrierSnapshot inspectCarriers(org.bukkit.World world, Block anchor, CratePosition position) {

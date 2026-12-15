@@ -1,5 +1,3 @@
-import java.security.MessageDigest
-
 plugins {
     java
     kotlin("jvm") version "2.3.0"
@@ -7,7 +5,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "0.14.73"
+version = "0.15.0"
 
 repositories {
     mavenCentral()
@@ -19,26 +17,16 @@ repositories {
     }
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.codemc.io/repository/maven-public/")
-    maven("https://repo.nightexpressdev.com/releases/")
     maven("https://jitpack.io") {
-        content { includeGroup("com.github.MilkBowl") }
+        content {
+            includeGroup("com.github.MilkBowl")
+            includeGroup("com.github.LoneDev6")
+        }
     }
     maven("https://repo.william278.net/releases/") {
         content { includeGroup("net.william278.husksync") }
     }
-    // ExcellentCrates publishes its 6.6.1 binary through its official
-    // Modrinth release, while the source POM's NightExpress coordinate is
-    // not present in the public NightExpress Maven repository. Keep the
-    // original native coordinate and map it to the immutable release asset.
-    ivy {
-        name = "ExcellentCratesOfficialRelease"
-        url = uri("https://cdn.modrinth.com/data/TdefKtjL/versions/iZVIXY6R")
-        patternLayout {
-            artifact("ExcellentCrates-6.6.1.jar")
-        }
-        metadataSources { artifact() }
-        content { includeVersion("su.nightexpress.excellentcrates", "ExcellentCrates", "6.6.1") }
-    }
+
 }
 
 val integrationTest by sourceSets.creating {
@@ -51,20 +39,20 @@ configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configu
 dependencies {
     implementation(kotlin("stdlib"))
     implementation(project(":api"))
-    implementation("ru.ruscrafting.arc:arc-core:2.7.93")
-    implementation("ru.ruscrafting.arc:arc-core-logging:2.7.93")
-    implementation("ru.ruscrafting.arc:arc-core-redis:2.7.93")
-    implementation("ru.ruscrafting.arc:arc-core-paper:2.7.93")
-    implementation("ru.ruscrafting.arc:arc-core-menu:2.7.93")
-    implementation("ru.ruscrafting.arc:arc-core-paper-menu:2.7.93")
+    implementation("ru.ruscrafting.arc:arc-core:2.7.94")
+    implementation("ru.ruscrafting.arc:arc-core-logging:2.7.94")
+    implementation("ru.ruscrafting.arc:arc-core-redis:2.7.94")
+    implementation("ru.ruscrafting.arc:arc-core-paper:2.7.94")
+    implementation("ru.ruscrafting.arc:arc-core-menu:2.7.94")
+    implementation("ru.ruscrafting.arc:arc-core-paper-menu:2.7.94")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.18.10")
     implementation("com.google.code.gson:gson:2.11.0")
 
     compileOnly("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
-    compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.93")
+    compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.94")
     compileOnly("com.github.retrooper:packetevents-spigot:2.12.1")
-    compileOnly("su.nightexpress.excellentcrates:ExcellentCrates:6.6.1")
-    compileOnly("su.nightexpress.nightcore:main:2.16.4")
+    compileOnly("com.github.LoneDev6:api-itemsadder:3.6.1") { isTransitive = false }
+    implementation("net.kyori:adventure-nbt:4.26.1")
     compileOnly("net.william278.husksync:husksync-bukkit:3.8.7+1.21.8")
     // Verified mirror API; production RedisEconomy 4.5.13 keeps these signatures.
     compileOnly("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
@@ -78,13 +66,11 @@ dependencies {
     testImplementation("io.kotest:kotest-assertions-core:6.0.7")
     testImplementation("io.mockk:mockk:1.14.7")
     testImplementation("com.github.retrooper:packetevents-spigot:2.12.1")
-    testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.93")
-    testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.93")
-    testImplementation("su.nightexpress.excellentcrates:ExcellentCrates:6.6.1")
-    testImplementation("su.nightexpress.nightcore:main:2.16.4")
+    testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.94")
+    testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.94")
     testImplementation("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
     testImplementation("com.github.MilkBowl:VaultAPI:1.7") { isTransitive = false }
-    "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-integration-testing:2.7.93")
+    "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-integration-testing:2.7.94")
 }
 
 java {
@@ -103,22 +89,6 @@ tasks.register<Test>("integrationTest") {
     shouldRunAfter(tasks.test)
 }
 tasks.check { dependsOn("integrationTest") }
-
-val verifyExcellentCratesArtifact by tasks.registering {
-    val nativeJar = configurations.compileClasspath.map { files ->
-        files.single { it.name == "ExcellentCrates-6.6.1.jar" }
-    }
-    inputs.file(nativeJar)
-    doLast {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(nativeJar.get().readBytes()).joinToString("") { "%02x".format(it) }
-        check(digest == "7ce3377f9f214c629fb4bf15fb2d5a617a4c4fa6d4988c209324a9867e2965fb") {
-            "ExcellentCrates 6.6.1 artifact differs from the verified release"
-        }
-    }
-}
-tasks.named("compileKotlin") { dependsOn(verifyExcellentCratesArtifact) }
-tasks.named("compileJava") { dependsOn(verifyExcellentCratesArtifact) }
 
 tasks {
     withType<JavaCompile>().configureEach {

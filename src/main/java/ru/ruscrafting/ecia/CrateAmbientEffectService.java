@@ -6,6 +6,7 @@ import kotlin.Unit;
 import ru.arc.core.BudgetedTaskQueue;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Display;
@@ -39,11 +40,11 @@ import ru.arc.paper.api.ArcSceneEntity;
 import ru.arc.paper.api.ArcSceneEntitySource;
 import ru.arc.paper.api.ArcSceneItem;
 import ru.arc.paper.scene.PaperSceneSnapshots;
+import ru.ruscrafting.ecia.catalog.Crate;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
+import ru.ruscrafting.ecia.catalog.Reward;
+import ru.ruscrafting.ecia.integration.CrateItems;
 import ru.ruscrafting.ecia.integration.ItemsAdderFurnitureAccess;
-import su.nightexpress.excellentcrates.CratesAPI;
-import su.nightexpress.excellentcrates.api.crate.Reward;
-import su.nightexpress.excellentcrates.crate.impl.Crate;
-import su.nightexpress.excellentcrates.util.pos.WorldPos;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -79,8 +80,8 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private final NamespacedKey marker;
     private final LegacyAmbientCleanup legacyCleanup;
     private final ItemsAdderFurnitureAccess furniture = ItemsAdderFurnitureAccess.create();
-    private Map<Anchor, Orbit> orbits = new ConcurrentHashMap<>();
-    private Set<Anchor> paused = ConcurrentHashMap.newKeySet();
+    private Map<CratePosition, Orbit> orbits = new ConcurrentHashMap<>();
+    private Set<CratePosition> paused = ConcurrentHashMap.newKeySet();
     private final BukkitTask reconcileTask;
     private final BukkitTask animationTask;
     private Map<String, RewardPool> rewardsByCrate = Map.of();
@@ -152,7 +153,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
 
     public void setOpening(Location location, boolean opening) {
         if (closed || location.getWorld() == null) return;
-        Anchor anchor = Anchor.of(location);
+        CratePosition anchor = CratePosition.from(location);
         if (opening) paused.add(anchor); else paused.remove(anchor);
     }
 
@@ -161,7 +162,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         long expected = ++generation;
         reconcilePending = false;
         resetPending = true;
-        Iterator<Anchor> stale = orbits.keySet().iterator();
+        Iterator<CratePosition> stale = orbits.keySet().iterator();
         plugin.runtime().nativeWork().submit(() -> !closed && generation == expected, () -> {
             if (stale.hasNext()) { remove(stale.next()); return false; }
             return true;
@@ -177,14 +178,15 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         if (closed || !initialized || resetPending || reconcilePending) return;
         reconcilePending = true;
         long expected = generation;
+        CrateCatalog catalog = plugin.catalog();
         var work = new Supplier<Boolean>() {
-            final boolean active = plugin.getConfig().getBoolean("case-ambient.enabled", true) && CratesAPI.isLoaded();
-            final Iterator<Crate> crates = active ? CratesAPI.getCrateManager().getCrates().iterator() : Collections.emptyIterator();
-            final Set<Anchor> desired = new HashSet<>();
-            Iterator<WorldPos> positions = Collections.emptyIterator();
+            final boolean active = plugin.getConfig().getBoolean("case-ambient.enabled", true) && catalog.isLoaded();
+            final Iterator<Crate> crates = active ? catalog.getCrates().iterator() : Collections.emptyIterator();
+            final Set<CratePosition> desired = new HashSet<>();
+            Iterator<CratePosition> positions = Collections.emptyIterator();
             Iterator<Reward> previewRewards = Collections.emptyIterator();
-            Iterator<Anchor> stale;
-            Iterator<Anchor> pausedStale;
+            Iterator<CratePosition> stale;
+            Iterator<CratePosition> pausedStale;
             Crate crate;
             RewardPool rewards;
             List<ItemStack> captured = new ArrayList<>();
@@ -196,11 +198,16 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                     if (!pausedStale.hasNext()) return true;
                     if (!desired.contains(pausedStale.next())) pausedStale.remove();
                 } else if (stale != null) {
-                    if (stale.hasNext()) { Anchor anchor = stale.next(); if (!desired.contains(anchor)) remove(anchor); }
+                    if (stale.hasNext()) { CratePosition anchor = stale.next(); if (!desired.contains(anchor)) remove(anchor); }
                     else pausedStale = paused.iterator();
                 } else if (capturing) {
                     if (previewRewards.hasNext()) {
-                        ItemStack item = previewRewards.next().getPreviewItem();
+                        ItemStack item;
+                        try {
+                            item = CrateItems.preview(previewRewards.next(), catalog);
+                        } catch (IllegalStateException unavailable) {
+                            return false;
+                        }
                         if (item != null && !item.isEmpty()) {
                             captured.add(item.clone());
                             appearances.add(PaperSceneSnapshots.item(item));
@@ -211,11 +218,11 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                         capturing = false;
                     }
                 } else if (positions.hasNext()) {
-                    WorldPos position = positions.next();
-                    Anchor anchor = Anchor.of(position);
+                    CratePosition anchor = positions.next();
                     desired.add(anchor);
-                    if (!CrateShellPresence.isPresent(position, furniture)) remove(anchor);
-                    else if (!valid(orbits.get(anchor))) { remove(anchor); orbits.put(anchor, spawn(position, rewards)); }
+                    Block shell = CrateShellPresence.findShell(plugin.getServer(), anchor, furniture);
+                    if (shell == null) remove(anchor);
+                    else if (!valid(orbits.get(anchor))) { remove(anchor); orbits.put(anchor, spawn(shell, rewards)); }
                 } else if (crates.hasNext()) {
                     crate = crates.next();
                     rewards = rewardsByCrate.get(crate.getId());
@@ -231,14 +238,13 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         });
     }
 
-    private Orbit spawn(WorldPos source, RewardPool rewards) {
-        CrateVisualSettingsStore.Anchor settingsAnchor = new CrateVisualSettingsStore.Anchor(
-                source.getWorldName(), source.getX(), source.getY(), source.getZ());
-        CrateVisualSettingsStore.Ambient visual = settings.get(settingsAnchor).ambient();
+    private Orbit spawn(Block shell, RewardPool rewards) {
+        Location anchor = shell.getLocation();
+        CrateVisualSettingsStore.Ambient visual = settings.get(CrateVisualSettingsStore.Anchor.of(anchor)).ambient();
         ItemDisplayPresentation presentation = ItemDisplayPresentation.from(
                 plugin.getConfig(), "case-ambient.flat-item-displays", false);
         List<PacketItemDisplay> displays = new ArrayList<>(visual.itemCount());
-        Location origin = source.toLocation().add(.5, .45, .5);
+        Location origin = anchor.clone().add(.5, .45, .5);
         try {
             for (int index = 0; index < visual.itemCount(); index++) {
                 int slot = index;
@@ -260,7 +266,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
             displays.forEach(PacketItemDisplay::remove);
             throw failure;
         }
-        return new Orbit(source.toLocation(), List.copyOf(displays), rewards.items(), rewards.appearances(),
+        return new Orbit(anchor, List.copyOf(displays), rewards.items(), rewards.appearances(),
                 new int[displays.size()], visual, presentation);
     }
 
@@ -280,7 +286,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         int displaysExamined = 0;
         double capturedFrame = frame;
         long capturedAt = System.currentTimeMillis();
-        for (Map.Entry<Anchor, Orbit> entry : orbits.entrySet()) {
+        for (Map.Entry<CratePosition, Orbit> entry : orbits.entrySet()) {
             if (++anchorsExamined > 128 || displaysExamined >= 128) break;
             Orbit orbit = entry.getValue();
             World world = orbit.anchor().getWorld();
@@ -296,7 +302,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                 double z = orbit.anchor().getZ() + .5 + current.z();
                 if (!bounds.contains(world.getUID(), x, y, z)) continue;
                 ArcSceneDisplayTimeline timeline = sceneTimeline(orbit, slot, capturedFrame, capturedAt);
-                Anchor anchor = entry.getKey();
+                CratePosition anchor = entry.getKey();
                 result.add(new ArcSceneDisplay(world.getUID(), "ecia:ambient:" + world.getUID() + ":" + anchor.x() + ":" + anchor.y() + ":" + anchor.z() + ":" + slot,
                         timeline.getSamples().getFirst().getPose(), display.getBillboard().name(), 15, 15,
                         display.getViewRange(), display.getShadowRadius(), display.getShadowStrength(),
@@ -393,7 +399,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
 
     private void updateDisplays(List<Location> viewers) {
         // Pose authoring is one coherent frame; the renderer budgets native capture and packet delivery.
-        for (Map.Entry<Anchor, Orbit> entry : orbits.entrySet()) {
+        for (Map.Entry<CratePosition, Orbit> entry : orbits.entrySet()) {
             Orbit orbit = entry.getValue();
             World world = orbit.anchor().getWorld();
             if (world == null || !nearViewer(orbit, world, viewers) || !world.isChunkLoaded(orbit.anchor().getBlockX() >> 4,
@@ -656,7 +662,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         return orbit != null && orbit.displays().stream().allMatch(PacketItemDisplay::isValid);
     }
 
-    private void remove(Anchor anchor) {
+    private void remove(CratePosition anchor) {
         Orbit orbit = orbits.remove(anchor);
         if (orbit == null) return;
         orbit.displays().forEach(PacketItemDisplay::remove);
@@ -750,16 +756,6 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         private void remove(Entity entity) {
             if ((entity instanceof ItemDisplay || entity instanceof BlockDisplay)
                     && entity.getPersistentDataContainer().has(marker, PersistentDataType.BYTE)) entity.remove();
-        }
-    }
-
-    private record Anchor(String world, int x, int y, int z) {
-        static Anchor of(WorldPos value) {
-            return new Anchor(value.getWorldName(), value.getX(), value.getY(), value.getZ());
-        }
-
-        static Anchor of(Location value) {
-            return new Anchor(value.getWorld().getName(), value.getBlockX(), value.getBlockY(), value.getBlockZ());
         }
     }
 }

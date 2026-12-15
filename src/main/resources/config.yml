@@ -1,6 +1,3 @@
-excellent-crates-directory: plugins/ExcellentCrates/crates
-registry-refresh-ticks: 100
-preview-command: "excellentcrates preview <crate> <player>"
 key-delivery:
   # Exact ARC backend ids. One grant is routed to one backend to prevent duplicates.
   backends: [spawn, survival]

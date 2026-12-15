@@ -3,11 +3,10 @@ package ru.ruscrafting.ecia
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.TextColor
 import net.kyori.adventure.text.format.TextDecoration
-import org.bukkit.Location
 import org.bukkit.Material
-import org.bukkit.block.data.Directional
+import org.bukkit.block.Block
+import org.bukkit.block.Container
 import org.bukkit.entity.Player
-import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.paper.menu.PaperDialogActionId
 import ru.arc.paper.menu.PaperDialogBody
 import ru.arc.paper.menu.DialogTables
@@ -19,16 +18,20 @@ import ru.arc.paper.menu.PaperDialogNavigation
 import ru.arc.paper.menu.PaperDialogRuntime
 import ru.arc.paper.menu.PaperDialogScreen
 import ru.arc.paper.menu.PaperDialogTextInput
+import ru.ruscrafting.ecia.admin.CratePositionEdits
+import ru.ruscrafting.ecia.admin.VANILLA_SHELLS
+import ru.ruscrafting.ecia.admin.placeVanilla
+import ru.ruscrafting.ecia.catalog.Crate
 import ru.ruscrafting.ecia.integration.CrateModelPairing
 import ru.ruscrafting.ecia.integration.ItemsAdderFurnitureAccess
-import su.nightexpress.excellentcrates.CratesAPI
 import java.util.function.Consumer
 import java.util.logging.Level
 import kotlin.math.roundToInt
 
 /** Native per-anchor editor entered from Shift + left-click. */
 class CrateVisualEditor(
-    private val plugin: JavaPlugin,
+    private val plugin: ArcExcellentCratesPlugin,
+    private val edits: CratePositionEdits,
     private val store: CrateVisualSettingsStore,
     private val furniture: ItemsAdderFurnitureAccess,
     private val changed: Consumer<CrateVisualSettingsStore.Anchor>,
@@ -37,7 +40,7 @@ class CrateVisualEditor(
     private val dialogs = PaperDialogRuntime(plugin)
 
     fun open(player: Player, target: CrateVisualTarget): Boolean {
-        if (!player.hasPermission("ecia.admin")) return false
+        if (!player.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) return false
         dialogs.beginFlow(player)
         openMain(player, target)
         return true
@@ -266,18 +269,16 @@ class CrateVisualEditor(
     }
 
     private fun openShells(player: Player, target: CrateVisualTarget, requestedPage: Int) {
+        val block = target.anchor().block
+        if (editableCrate(player, target, block) == null) return
         val registered = furniture.models().filter { CrateModelPairing.isShellCandidate(it.namespacedId()) }
         val models = buildList {
-            add(Shell.Vanilla(Material.CHEST))
-            add(Shell.Vanilla(Material.TRAPPED_CHEST))
-            add(Shell.Vanilla(Material.BARREL))
-            add(Shell.Vanilla(Material.ENDER_CHEST))
+            VANILLA_SHELLS.forEach { add(Shell.Vanilla(it)) }
             addAll(registered.map { Shell.ItemsAdder(it.namespacedId()) })
         }
         val pages = maxOf(1, (models.size + SHELL_PAGE_SIZE - 1) / SHELL_PAGE_SIZE)
         val page = requestedPage.coerceIn(0, pages - 1)
         val registeredIds = registered.mapTo(linkedSetOf()) { it.namespacedId() }
-        val block = target.anchor().block
         val active = furniture.at(block).orElse(null)?.namespacedId() ?: "minecraft:${block.type.name.lowercase()}"
         val buttons = models.drop(page * SHELL_PAGE_SIZE).take(SHELL_PAGE_SIZE).mapIndexed { index, shell ->
             val twin = (shell as? Shell.ItemsAdder)?.let { CrateModelPairing.openingModel(it.id, registeredIds) }
@@ -306,17 +307,18 @@ class CrateVisualEditor(
 
     private fun replaceShell(player: Player, target: CrateVisualTarget, shell: Shell) {
         val block = target.anchor().block
+        if (editableCrate(player, target, block) == null) return
         val oldFurniture = furniture.at(block).orElse(null)?.namespacedId()
         val oldData = block.blockData.clone()
         val changedShell = runCatching {
             when {
                 oldFurniture != null && shell is Shell.ItemsAdder -> furniture.replace(block, shell.id)
-                oldFurniture != null && shell is Shell.Vanilla -> furniture.remove(block) && placeVanilla(player, block, shell.material)
+                oldFurniture != null && shell is Shell.Vanilla -> furniture.remove(block) && placeVanilla(block, shell.material, player.facing)
                 oldFurniture == null && shell is Shell.ItemsAdder -> {
                     block.type = Material.AIR
                     furniture.spawn(shell.id, block).isPresent
                 }
-                shell is Shell.Vanilla -> placeVanilla(player, block, shell.material)
+                shell is Shell.Vanilla -> placeVanilla(block, shell.material, player.facing)
                 else -> false
             }
         }.getOrDefault(false)
@@ -352,57 +354,52 @@ class CrateVisualEditor(
         ))
     }
 
+    private fun editableCrate(player: Player, target: CrateVisualTarget, block: Block): Crate? {
+        if (!player.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) return null
+        val catalog = plugin.catalog()
+        val position = CratePosition.from(block.location)
+        val crate = catalog.getCrateAt(position)
+        if (crate == null || crate.id != target.crateId()) {
+            player.sendMessage(text("Этот сундук уже не привязан к кейсу.", DANGER))
+            dialogs.close(player)
+            return null
+        }
+        if (catalog.isEditing(position) || !block.world.isChunkLoaded(block.x shr 4, block.z shr 4)) {
+            player.sendMessage(text("Сундук сейчас недоступен. Попробуйте позже.", DANGER))
+            return null
+        }
+        if (furniture.at(block).isEmpty && block.type !in VANILLA_SHELLS) {
+            player.sendMessage(text("Корпус сундука не найден.", DANGER))
+            return null
+        }
+        if ((block.state as? Container)?.snapshotInventory?.isEmpty == false) {
+            player.sendMessage(text("Сначала освободите сундук.", DANGER))
+            return null
+        }
+        return crate
+    }
+
+    /** Returns whether the deletion was accepted. Success is reported only after the catalog write. */
     internal fun deleteCrate(player: Player, target: CrateVisualTarget): Boolean {
         val block = target.anchor().block
-        val manager = CratesAPI.getCrateManager()
-        val crate = manager.getCrateById(target.crateId())
-        val position = crate?.blockPositions?.firstOrNull {
-            it.worldName == block.world.name && it.x == block.x && it.y == block.y && it.z == block.z
-        }
-        if (crate == null || position == null) {
-            player.sendMessage(text("Этот сундук уже не привязан к кейсу.", DANGER))
-            dialogs.close(player)
-            return false
-        }
-
-        val previousPositions = crate.blockPositions.map { it.copy() }
-        if (previousPositions.none { it == position }) {
-            player.sendMessage(text("Этот сундук уже не привязан к кейсу.", DANGER))
-            dialogs.close(player)
-            return false
-        }
-        val previousLocations = mutableListOf<Location>()
-        for (savedPosition in previousPositions) {
-            val savedLocation = savedPosition.toLocation()
-            if (savedLocation == null) {
-                player.sendMessage(text("Не удалось проверить все точки кейса; удаление отменено.", DANGER))
-                return false
-            }
-            previousLocations.add(savedLocation)
-        }
-        val retainedLocations = previousPositions.zip(previousLocations)
-            .filterNot { (savedPosition, _) -> savedPosition == position }
-            .map { (_, savedLocation) -> savedLocation }
+        val crate = editableCrate(player, target, block) ?: return false
         val oldFurniture = furniture.at(block).orElse(null)?.namespacedId()
         val oldData = block.blockData.clone()
-        val shellRemoved = if (oldFurniture != null) furniture.remove(block) else runCatching {
-            block.type = Material.AIR
-            true
-        }.getOrDefault(false)
-        if (!shellRemoved) {
-            player.sendMessage(text("Не удалось удалить корпус сундука.", DANGER))
-            return false
-        }
-
-        return runCatching {
-            crate.clearBlockPositions()
-            retainedLocations.forEach(crate::addBlockPosition)
-            crate.saveForce()
-            crate.recreateHologram()
-        }.onSuccess {
-            val anchor = CrateVisualSettingsStore.Anchor.of(block.location)
-            runCatching { store.reset(anchor) }.onFailure {
-                plugin.logger.log(Level.WARNING, "Could not clear visual settings for deleted crate ${target.crateId()}", it)
+        val anchor = CrateVisualSettingsStore.Anchor.of(block.location)
+        val admitted = edits.submit(crate, block, adding = false, changeShell = {
+            if (oldFurniture != null) furniture.remove(block) else {
+                block.type = Material.AIR
+                block.isEmpty
+            }
+        }, rollback = {
+            check(block.isEmpty && furniture.at(block).isEmpty) { "Another block or furniture now occupies the anchor" }
+            if (oldFurniture != null) {
+                check(furniture.spawn(oldFurniture, block).isPresent) { "Could not restore ItemsAdder shell" }
+            } else block.blockData = oldData
+        }, committed = { store.reset(anchor) }) { saved ->
+            if (!saved) {
+                if (player.isOnline) player.sendMessage(text("Не удалось сохранить удаление. Проверьте сундук.", DANGER))
+                return@submit
             }
             runCatching {
                 refreshed.run()
@@ -410,38 +407,12 @@ class CrateVisualEditor(
             }.onFailure {
                 plugin.logger.log(Level.WARNING, "Could not refresh visuals after deleting crate ${target.crateId()}", it)
             }
-            dialogs.close(player)
-            player.sendMessage(text("Сундук ${target.crateId()} удалён. Пул наград сохранён.", SUCCESS))
-        }.onFailure { failure ->
-            plugin.logger.log(Level.SEVERE,
-                "Crate deletion failed for ${target.crateId()} at ${block.world.name} ${block.x} ${block.y} ${block.z}", failure)
-            runCatching {
-                crate.clearBlockPositions()
-                previousLocations.forEach(crate::addBlockPosition)
-                crate.saveForce()
-                crate.recreateHologram()
-                block.type = Material.AIR
-                if (oldFurniture != null) {
-                    check(furniture.spawn(oldFurniture, block).isPresent) { "Could not restore ItemsAdder shell" }
-                } else {
-                    block.blockData = oldData
-                }
-            }.onFailure { rollback ->
-                plugin.logger.log(Level.SEVERE,
-                    "Crate deletion rollback failed for ${target.crateId()} at ${block.world.name} ${block.x} ${block.y} ${block.z}", rollback)
-            }
-            player.sendMessage(text("Не удалось удалить сундук; прежнее состояние восстановлено.", DANGER))
-        }.isSuccess
-    }
-
-    private fun placeVanilla(player: Player, block: org.bukkit.block.Block, material: Material): Boolean = runCatching {
-        block.type = material
-        (block.blockData as? Directional)?.let { directional ->
-            directional.facing = player.facing.oppositeFace
-            block.blockData = directional
+            if (player.isOnline) player.sendMessage(text("Сундук ${target.crateId()} удалён. Пул наград сохранён.", SUCCESS))
         }
-        true
-    }.getOrDefault(false)
+        if (admitted) dialogs.close(player)
+        else player.sendMessage(text("Не удалось удалить корпус сундука.", DANGER))
+        return admitted
+    }
 
     private fun openRoulette(player: Player, target: CrateVisualTarget, saved: Boolean = false) {
         val anchor = CrateVisualSettingsStore.Anchor.of(target.anchor())
@@ -508,7 +479,9 @@ class CrateVisualEditor(
         context.number(id)?.takeIf(Float::isFinite) ?: fallback
 
     private fun button(id: String, label: String, color: Int, action: (PaperDialogClickContext) -> Unit) =
-        PaperDialogButton(PaperDialogActionId.of(id), text(label, color), width = 260, closeDialogBeforeAction = false, onClick = action)
+        PaperDialogButton(PaperDialogActionId.of(id), text(label, color), width = 260, closeDialogBeforeAction = false) {
+            if (it.player.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) action(it) else dialogs.close(it.player)
+        }
 
     private fun closeButton() = PaperDialogButton(PaperDialogActionId.of("close_visuals"), text("Закрыть", WHITE), width = 200, closeDialogBeforeAction = true) {}
     private fun backButton() = PaperDialogButton(PaperDialogActionId.of("back_visuals"), text("‹ Назад", WHITE), width = 200, closeDialogBeforeAction = false) {}

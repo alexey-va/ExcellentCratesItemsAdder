@@ -4,40 +4,45 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import org.bukkit.Material
+import org.bukkit.Server
+import org.bukkit.World
 import org.bukkit.block.Block
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 import ru.ruscrafting.ecia.integration.ItemsAdderFurnitureAccess
-import su.nightexpress.excellentcrates.util.pos.WorldPos
 import java.util.Optional
 
 class CrateShellPresenceTest {
     @Test
     fun deletedShellHidesEffectsButEntityOnlyFurnitureStillRenders() {
         val block = mockk<Block>()
-        val position = mockk<WorldPos>()
+        val server = mockk<Server>()
+        val world = mockk<World>()
+        val position = CratePosition("world", 8, 64, 8)
         val furniture = mockk<ItemsAdderFurnitureAccess>()
-        every { position.world } returns mockk()
-        every { position.isChunkLoaded } returns true
-        every { position.toBlock() } returns block
+        every { server.getWorld("world") } returns world
+        every { world.isChunkLoaded(0, 0) } returns true
+        every { world.getBlockAt(8, 64, 8) } returns block
         every { block.type } returns Material.AIR
         every { furniture.at(block) } returns Optional.empty()
-        assertFalse(CrateShellPresence.isPresent(position, furniture))
+        assertNull(CrateShellPresence.findShell(server, position, furniture))
         every { furniture.at(block) } returns Optional.of(mockk())
-        assertTrue(CrateShellPresence.isPresent(position, furniture))
+        assertSame(block, CrateShellPresence.findShell(server, position, furniture))
         every { block.type } returns Material.CHEST
-        assertTrue(CrateShellPresence.isPresent(position, furniture))
+        assertSame(block, CrateShellPresence.findShell(server, position, furniture))
     }
 
     @Test
     fun unloadedChunkNeverReadsBlockOrLoadsFurniture() {
-        val position = mockk<WorldPos>()
+        val server = mockk<Server>()
+        val world = mockk<World>()
+        val position = CratePosition("world", -17, 64, 16)
         val furniture = mockk<ItemsAdderFurnitureAccess>()
-        every { position.world } returns mockk()
-        every { position.isChunkLoaded } returns false
-        assertFalse(CrateShellPresence.isPresent(position, furniture))
-        verify(exactly = 0) { position.toBlock() }
+        every { server.getWorld("world") } returns world
+        every { world.isChunkLoaded(-2, 1) } returns false
+        assertNull(CrateShellPresence.findShell(server, position, furniture))
+        verify(exactly = 0) { world.getBlockAt(any<Int>(), any<Int>(), any<Int>()) }
         verify(exactly = 0) { furniture.at(any()) }
     }
 }

@@ -1,5 +1,9 @@
 package ru.ruscrafting.ecia.integration
 
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
+import ru.ruscrafting.ecia.catalog.Reward
+
 import org.bukkit.Location
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.command.CommandSender
@@ -39,10 +43,6 @@ import ru.ruscrafting.ecia.roll.WeightedOfferGenerator
 import ru.ruscrafting.ecia.screens.EciaMenuActions
 import ru.ruscrafting.ecia.screens.EciaMenuConfiguration
 import ru.ruscrafting.ecia.screens.EciaMenuScreens
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.api.crate.Reward
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
 import java.time.Clock
 import java.time.Instant
 import java.util.IdentityHashMap
@@ -66,7 +66,7 @@ class ManagedCratesService(
     private val root = plugin.dataFolder.toPath()
     private val payload = NativeItemPayload()
     private val inventory = OpeningInventoryTransactions(payload)
-    private val keys = NativeSeasonKeys()
+    private val keys = NativeSeasonKeys(plugin.catalog())
     private val keyGlow = KeyCrateGlowService(plugin, keys, furniture, packetDisplays)
     private val rewards = CatalogRewardBridge(payload)
     private val rewardPools = NativeRewardPools(keys, rewards, payload) { issue ->
@@ -97,12 +97,19 @@ class ManagedCratesService(
     private var pendingConfiguration: Configuration? = null
     private var ledgerLoadInProgress = false
     private var reloadGeneration = 0L
+    private var modelRefresh = 0L
+    private var modelListener: Listener? = null
     private var ready = false
     private var closed = false
 
     init {
         plugin.server.pluginManager.registerEvents(this, plugin)
         ensureRouter()
+        if (plugin.server.pluginManager.isPluginEnabled("ItemsAdder")) {
+            modelListener = ItemsAdderModelsLoaded {
+                lifecycleTasks.runSync(lifecycleToken) { if (!closed) refreshModels() }
+            }.also { plugin.server.pluginManager.registerEvents(it, plugin) }
+        }
         reload()
         plugin.setManagedPreviewHandler { player, id ->
             if (!configurationFailed && id !in settings.cases) false else {
@@ -110,9 +117,9 @@ class ManagedCratesService(
                 true
             }
         }
-        plugin.setManagedOpenHandler { player, id ->
-            if (!configurationFailed && id !in settings.cases) false else {
-                guarded(player) { open(player, id) }
+        plugin.setManagedOpenHandler { player, target ->
+            if (!configurationFailed && target.crateId() !in settings.cases) false else {
+                guarded(player) { open(player, target.crateId(), target.anchor()) }
                 true
             }
         }
@@ -135,6 +142,10 @@ class ManagedCratesService(
                     return@whenCompleteSync
                 }
                 val (nextSettings, menus) = prepared
+                if (nextSettings.enabled && nextSettings.cases.keys != plugin.catalog().crates.map { it.id }.toSet()) {
+                    runtime.error("Configured cases do not match the local crate catalog")
+                    return@whenCompleteSync
+                }
                 val pendingPools = if (nextSettings.enabled) rewardPools.installAsync(nextSettings, runtime.nativeWork(), storageExecutor)
                     else CompletableFuture.completedFuture(emptyMap())
                 pendingPools.whenCompleteSync(lifecycleTasks, lifecycleToken) { nextPools, poolFailure ->
@@ -204,15 +215,39 @@ class ManagedCratesService(
             inventory, payload, rewards::materialize, storageExecutor, runtime.nativeWork(),
             { player, session -> isCurrentSession(player, session) },
             ArcActivityTelemetryBridge::openingTransition)
-        pools = candidate.pools
         settings = candidate.settings
         storageHealthy = available
+        publishModels(candidate.pools, generation, ++modelRefresh, initial = true)
+    }
+
+    fun isPoolReady(crateId: String): Boolean = acquisitionReady() && storageHealthy && crateId in pools
+
+    /** A data reload must not destroy an active roulette, re-open the ledger or exchange the engine. */
+    private fun refreshModels() {
+        if (configurationFailed) {
+            reload()
+            return
+        }
+        if (!settings.enabled) return
+        val generation = reloadGeneration
+        val epoch = ++modelRefresh
+        pools = emptyMap()
+        periodicKeys?.configure(settings, emptySet())
+        rewardPools.installAsync(settings, runtime.nativeWork(), storageExecutor)
+            .whenCompleteSync(lifecycleTasks, lifecycleToken) { updated, failure ->
+                if (closed || generation != reloadGeneration || epoch != modelRefresh) return@whenCompleteSync
+                if (failure != null || updated == null) runtime.error("Crate model refresh failed: {}", failure.toString())
+                else publishModels(updated, generation, epoch, initial = false)
+            }
+    }
+
+    private fun publishModels(updated: Map<String, PoolSnapshot>, generation: Long, epoch: Long, initial: Boolean) {
         val previews = mutableMapOf<String, List<ItemStack>>()
-        val crates = candidate.pools.iterator()
+        val crates = updated.iterator()
         var rewards = emptyList<RewardDefinition>().iterator()
         var crateId: String? = null
         var items = mutableListOf<ItemStack>()
-        runtime.nativeWork().submit({ !closed && generation == reloadGeneration }) {
+        runtime.nativeWork().submit({ !closed && generation == reloadGeneration && epoch == modelRefresh }) {
             if (rewards.hasNext()) {
                 val reward = rewards.next()
                 runCatching { payload.items(reward.previewPayload()).firstOrNull()?.takeUnless(ItemStack::isEmpty)?.clone() }
@@ -231,35 +266,34 @@ class ManagedCratesService(
         }.thenCompose {
             ambientEffects.setRewards(previews)
         }.whenCompleteSync(lifecycleTasks, lifecycleToken) { _, failure ->
-            if (closed || generation != reloadGeneration) return@whenCompleteSync
+            if (closed || generation != reloadGeneration || epoch != modelRefresh) return@whenCompleteSync
             if (failure != null) {
                 runtime.error("Managed crate preview preparation failed: {}", failure.toString())
                 return@whenCompleteSync
             }
-            keyGlow.configure(if (candidate.settings.enabled) candidate.settings.cases else emptyMap(),
-                candidate.settings.freeOpeningZone())
-            periodicKeys?.configure(candidate.settings, candidate.pools.keys)
-            ready = candidate.settings.enabled && available
-            configurationFailed = false
-            recoverOnlinePlayersAfterInitialLedgerLoad()
-            updateHealth()
+            pools = updated
+            keyGlow.configure(settings.cases.filterKeys { it in updated }, settings.freeOpeningZone())
+            periodicKeys?.configure(settings, updated.keys)
+            if (initial) {
+                ready = settings.enabled && storageHealthy
+                configurationFailed = false
+                recoverOnlinePlayersAfterInitialLedgerLoad()
+                updateHealth()
+            }
             runtime.info("Managed crate services loaded: cases={}, pending={}", pools.size, pendingOpeningCount)
         }
     }
 
     private fun ensureRouter() {
         if (router != null) return
-        router = NativeCrateInteractionRouter(plugin, { configurationFailed || it in settings.cases },
+        router = NativeCrateInteractionRouter(plugin, plugin.catalog(), { configurationFailed || it in settings.cases },
             { player, target -> guarded(player) { open(player, target.crate().id, target.anchor()) } },
             { player, crate -> guarded(player) { preview(player, crate.id) } },
-            { player -> message(player, "managed.native-command") },
             { player, target -> plugin.openCrateVisualEditor(player, CrateVisualTarget(target.crate().id, target.anchor())) },
-            plugin::isCrateEditMode, this::reload)
+            plugin::isCrateEditMode)
     }
 
-    fun open(player: Player, crateId: String) = open(player, crateId, null)
-
-    private fun open(player: Player, crateId: String, anchor: Location?) {
+    private fun open(player: Player, crateId: String, anchor: Location) {
         if (!ready || !storageHealthy || !player.hasPermission("ecia.use")) return message(player, "managed.unavailable")
         if (!playerDataReady(player)) return message(player, "managed.busy")
         if (roulette.isRolling(player.uniqueId)) return message(player, "managed.busy")
@@ -270,14 +304,10 @@ class ManagedCratesService(
         if (!inFlight.add(player.uniqueId)) return message(player, "managed.busy")
         val session = session(playerId)
         try {
-        val crate = CratesAPI.getCrateManager().getCrateById(crateId)
+        val crate = plugin.catalog().getCrateById(crateId)
         if (crate == null || !crate.hasPermission(player)) {
             inFlight.remove(player.uniqueId)
             return message(player, if (crate == null) "managed.unavailable" else "no-permission")
-        }
-        if (!CratesAPI.plugin().dataManager.isDataLoaded || !CratesAPI.plugin().openingManager.isOpeningAvailable(player)) {
-            inFlight.remove(player.uniqueId)
-            return message(player, "managed.busy")
         }
         val caseRules = settings.cases[crateId]
         val period = caseRules?.freeOpenPeriod() ?: PeriodicVirtualOpening.Period.NONE
@@ -315,18 +345,17 @@ class ManagedCratesService(
         }
     }
 
-    private fun openPrepared(player: Player, crateId: String, anchor: Location?, session: Long, pool: PoolSnapshot) {
+    private fun openPrepared(player: Player, crateId: String, anchor: Location, session: Long, pool: PoolSnapshot) {
         val playerId = player.uniqueId
-        val crate = CratesAPI.getCrateManager().getCrateById(crateId)
-        if (crate == null || !crate.hasPermission(player) || !player.hasPermission("ecia.use") ||
-            !CratesAPI.plugin().dataManager.isDataLoaded || !CratesAPI.plugin().openingManager.isOpeningAvailable(player)) {
+        val crate = plugin.catalog().getCrateById(crateId)
+        if (crate == null || !crate.hasPermission(player) || !player.hasPermission("ecia.use") || !ready || !storageHealthy) {
             inFlight.remove(playerId)
             return message(player, "managed.unavailable")
         }
         val period = settings.cases[crateId]?.freeOpenPeriod() ?: PeriodicVirtualOpening.Period.NONE
         val zone = settings.freeOpeningZone()
         val now = Instant.now()
-        if (router?.allowManagedOpen(player, crate) != true) {
+        if (router?.allowManagedOpen(player, crate, anchor) != true) {
             inFlight.remove(player.uniqueId)
             return message(player, "managed.vetoed")
         }
@@ -358,7 +387,7 @@ class ManagedCratesService(
 
     fun preview(player: Player, crateId: String) {
         if (!ready) return message(player, "managed.unavailable")
-        val manager = CratesAPI.getCrateManager()
+        val manager = plugin.catalog()
         val crate = manager.getCrateById(crateId) ?: return message(player, "managed.unavailable")
         if (!crate.hasPermission(player)) return message(player, "no-permission")
         val generation = reloadGeneration
@@ -372,10 +401,20 @@ class ManagedCratesService(
         }
     }
 
+    private fun deliverAdminReward(player: Player, definition: RewardDefinition) {
+        if (!player.isOnline || !storageHealthy || player.uniqueId in inFlight || roulette.isRolling(player.uniqueId)
+            || !playerDataReady(player)) return message(player, "managed.busy")
+        guarded(player) {
+            val items = rewards.materialize(definition)
+            if (items.isNullOrEmpty()) message(player, "managed.unavailable")
+            else if (!inventory.grantPreview(player, items)) message(player, "managed.inventory-full")
+        }
+    }
+
     private fun presentPreview(player: Player, crateId: String,
-        manager: su.nightexpress.excellentcrates.crate.CrateManager,
-        crate: su.nightexpress.excellentcrates.crate.impl.Crate, pool: PoolSnapshot, generation: Long) {
-        if (CratesAPI.getCrateManager() !== manager || manager.getCrateById(crateId) !== crate) {
+        manager: CrateCatalog,
+        crate: Crate, pool: PoolSnapshot, generation: Long) {
+        if (plugin.catalog() !== manager || manager.getCrateById(crateId) !== crate) {
             return message(player, "managed.unavailable")
         }
         val grant = if (player.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) {
@@ -390,10 +429,11 @@ class ManagedCratesService(
                 crate = crate,
                 rewardsByDefinition = displayedRewards,
                 generation = generation,
-                currentManager = { CratesAPI.getCrateManager() },
+                currentManager = { plugin.catalog() },
                 currentGeneration = { reloadGeneration },
                 isReady = { ready && !closed },
                 hasAdminPermission = { player.hasPermission(ARC_CRATE_ADMIN_PERMISSION) },
+                deliver = { deliverAdminReward(player, it) },
                 auditAttempt = { playerId, targetCrateId, rewardId ->
                     plugin.logger.info(
                         "admin_pool_preview_reward_grant_attempt player_uuid=$playerId " +
@@ -423,13 +463,13 @@ class ManagedCratesService(
         }
         val generation = reloadGeneration
         return try {
-            val manager = CratesAPI.getCrateManager()
+            val manager = plugin.catalog()
             val crate = manager.getCrateById(crateId)
                 ?: return CompletableFuture.completedFuture(unavailable)
             currentPoolAsync(crateId).thenCompose { loaded ->
                 lifecycleTasks.callSync(lifecycleToken) {
                     if (loaded == null || !acquisitionReady() || generation != reloadGeneration
-                        || CratesAPI.getCrateManager() !== manager || manager.getCrateById(crateId) !== crate) unavailable
+                        || plugin.catalog() !== manager || manager.getCrateById(crateId) !== crate) unavailable
                     else loaded.acquisition()
                 }
             }
@@ -458,14 +498,13 @@ class ManagedCratesService(
     /** Memory-only native factory; no inventory, player, ledger or grant is involved. */
     fun keyTemplate(keyId: String): ItemStack? {
         check(org.bukkit.Bukkit.isPrimaryThread()) { "Native key templates require the Paper thread" }
-        if (!acquisitionReady() || !KeyGrantRequest.safeKeyId(keyId) || !CratesAPI.isLoaded()) return null
-        val key = CratesAPI.getKeyManager().getKeyById(keyId) ?: return null
-        if (key.isVirtual) return null
+        if (!acquisitionReady() || !KeyGrantRequest.safeKeyId(keyId) || !plugin.catalog().isLoaded) return null
+        if (plugin.catalog().getKeyById(keyId) == null) return null
         return keys.create(keyId, 1)
     }
 
     private fun acquisitionReady(): Boolean = !closed && ready && !configurationFailed
-        && plugin.server.pluginManager.isPluginEnabled("ExcellentCrates")
+        && plugin.catalog().isLoaded
 
     private fun currentPoolAsync(crateId: String): CompletableFuture<NativeRewardPools.LoadedPool?> =
         settings.cases[crateId]?.let { rewardPools.loadCurrentWithAcquisitionAsync(it, runtime.nativeWork(), storageExecutor) }
@@ -718,6 +757,7 @@ class ManagedCratesService(
         roulette.close()
         plugin.clearManagedPreviewHandler()
         plugin.clearManagedOpenHandler()
+        modelListener?.let { HandlerList.unregisterAll(it) }
         router?.close()
         periodicKeys?.close()
         dataSync?.close()
@@ -742,18 +782,25 @@ class ManagedCratesService(
 
 }
 
+// Keep the event type out of listeners registered on servers without ItemsAdder.
+private class ItemsAdderModelsLoaded(private val refresh: () -> Unit) : Listener {
+    @EventHandler
+    fun onLoad(@Suppress("UNUSED_PARAMETER") event: dev.lone.itemsadder.api.Events.ItemsAdderLoadDataEvent) = refresh()
+}
+
 internal class ManagedPoolPreviewRewardGrant(
     private val player: Player,
     private val crateId: String,
-    private val manager: CrateManager,
+    private val manager: CrateCatalog,
     private val crate: Crate,
     rewardsByDefinition: IdentityHashMap<RewardDefinition, Reward>,
     private val generation: Long,
-    private val currentManager: () -> CrateManager,
+    private val currentManager: () -> CrateCatalog,
     private val currentGeneration: () -> Long,
     private val isReady: () -> Boolean,
     private val hasAdminPermission: () -> Boolean,
     private val auditAttempt: (UUID, String, String) -> Unit,
+    private val deliver: (RewardDefinition) -> Unit,
 ) {
     private val rewardsByDefinition = IdentityHashMap(rewardsByDefinition)
 
@@ -763,11 +810,11 @@ internal class ManagedPoolPreviewRewardGrant(
         if (runCatching { manager.getCrateById(crateId) !== crate || !crate.hasPermission(player) }.getOrDefault(true)) return
         val reward = rewardsByDefinition[definition] ?: return
         if (runCatching {
-                reward.crate !== crate || reward.id != definition.id() || crate.getReward(reward.id) !== reward
+                reward.id != definition.id() || crate.getReward(reward.id) !== reward
             }.getOrDefault(true)
         ) return
         auditAttempt(player.uniqueId, crateId, reward.id)
-        manager.giveReward(player, reward)
+        deliver(definition)
     }
 }
 

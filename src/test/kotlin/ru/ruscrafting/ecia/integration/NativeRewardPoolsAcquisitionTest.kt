@@ -10,6 +10,7 @@ import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -19,11 +20,10 @@ import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.ruscrafting.ecia.inventory.NativeItemPayload
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
-import su.nightexpress.excellentcrates.crate.reward.impl.CommandReward
-import su.nightexpress.nightcore.util.bridge.Software
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
+import ru.ruscrafting.ecia.catalog.ItemSpec
+import ru.ruscrafting.ecia.catalog.Reward
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
@@ -32,33 +32,27 @@ class NativeRewardPoolsAcquisitionTest {
     @Test
     fun acquisitionUsesCurrentEligibleWeightsWithoutRollingOrPreparingRewardsAndRejectsNativeReload() {
         MockBukkitTestRuntime.open().use {
-            mockkStatic(CratesAPI::class, Software::class)
+            mockkStatic(CrateItems::class)
             val scheduler = TestTaskScheduler()
             val scope = LifecycleTaskScope(scheduler)
             val work = BudgetedTaskQueue(scope, nanoTime = { 0L })
             try {
-                every { Software.get() } returns mockk(relaxed = true)
-                val crate = mockk<Crate>(relaxed = true)
-                every { crate.id } returns "case_daily"
+                val crate = mockk<Crate>()
                 every { crate.name } returns "<gold>Daily crate</gold>"
                 var loadedCrate: Crate? = crate
-                val manager = mockk<CrateManager>()
-                every { CratesAPI.getCrateManager() } returns manager
-                every { manager.getCrateById("case_daily") } answers { loadedCrate }
+                val catalog = mockk<CrateCatalog>()
+                every { catalog.getCrateById("case_daily") } answers { loadedCrate }
                 val keys = mockk<NativeSeasonKeys>()
+                every { keys.catalog() } returns catalog
                 every { keys.cost(crate) } returns NativeSeasonKeys.KeyCost("daily", 1)
-                fun reward(id: String, weight: Double) = mockk<CommandReward>(relaxed = true).also { reward ->
-                    every { reward.id } returns id
-                    every { reward.name } returns "<yellow>$id</yellow>"
-                    every { reward.weight } returns weight
-                    every { reward.commands } returns listOf("arc-reward-issue %player_name% case_daily $id")
-                    every { reward.previewItem } returns ItemStack(Material.PAPER)
-                }
+                val model = ItemSpec("itemsadder", "demo:box", 1, 0)
+                every { CrateItems.resolve(model, catalog) } answers { ItemStack(Material.PAPER) }
+                fun reward(id: String, weight: Double, item: ItemSpec = model) = Reward(
+                    id, "<yellow>$id</yellow>", weight, emptyList(), Reward.CatalogEntry("case_daily", id), item,
+                )
                 val first = reward("ae_box", 30.0)
                 val second = reward("sf_box", 70.0)
-                val excluded = reward("permission_reward", 900.0)
-                every { excluded.requiredPermissions } returns setOf("restricted.reward")
-                var nativeRewards = setOf(first, second, excluded)
+                var nativeRewards = listOf(first, second)
                 every { crate.rewards } answers { nativeRewards }
                 val payload = NativeItemPayload()
                 val bridge = spyk(CatalogRewardBridge(payload))
@@ -82,10 +76,17 @@ class NativeRewardPoolsAcquisitionTest {
                 assertEquals("<yellow>ae_box</yellow>", snapshot.rewards()[0].displayName())
                 assertEquals("case_daily", snapshot.rewards()[0].catalogCategoryId())
                 assertEquals("ae_box", snapshot.rewards()[0].catalogEntryId())
-                assertEquals(1, issues.size)
-                assertTrue(issues.single().contains("unsupported reward rules"))
+                assertTrue(issues.isEmpty())
 
-                nativeRewards = setOf(reward("added", Double.MAX_VALUE), reward("kept", Double.MAX_VALUE / 3.0))
+                val missing = ItemSpec("itemsadder", "missing:model", 1, 0)
+                every { CrateItems.resolve(missing, catalog) } throws IllegalStateException("unknown model")
+                nativeRewards = listOf(first, reward("bad", 900.0, missing), second)
+                val partial = pools.loadCurrentWithAcquisitionAsync(settings, work, worker)
+                scheduler.tick()
+                assertNull(partial.join(), "Missing models must not redistribute their weight to the other prizes")
+                assertTrue(issues.single().contains("reward=bad reason=unknown model"))
+
+                nativeRewards = listOf(reward("added", Double.MAX_VALUE), reward("kept", Double.MAX_VALUE / 3.0))
                 val reloaded = pools.loadCurrentWithAcquisitionAsync(settings, work, worker)
                 scheduler.tick()
                 val updated = reloaded.join()!!.acquisition()
@@ -98,13 +99,12 @@ class NativeRewardPoolsAcquisitionTest {
                 scheduler.tick()
                 val failure = assertThrows(CompletionException::class.java) { invalidated.join() }
                 assertInstanceOf(CancellationException::class.java, failure.cause)
-                verify(exactly = 0) { first.rollChance; second.rollChance; first.give(any()); second.give(any()) }
                 verify(exactly = 0) { bridge.materialize(any()) }
                 verify(exactly = 0) { keys.create(any<String>(), any<Int>()) }
             } finally {
                 work.close()
                 scope.close()
-                unmockkStatic(CratesAPI::class, Software::class)
+                unmockkStatic(CrateItems::class)
             }
         }
     }

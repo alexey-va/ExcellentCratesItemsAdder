@@ -5,8 +5,6 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
-import org.bukkit.plugin.Plugin;
-import su.nightexpress.excellentcrates.crate.CrateManager;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
@@ -28,11 +26,9 @@ import ru.arc.paper.api.ArcSceneDisplayContent;
 import ru.arc.paper.api.ArcSceneEntity;
 import ru.arc.paper.api.ArcSceneEntitySource;
 import ru.arc.paper.scene.PaperSceneSnapshots;
+import ru.ruscrafting.ecia.catalog.Crate;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
 import ru.ruscrafting.ecia.integration.ItemsAdderFurnitureAccess;
-import su.nightexpress.excellentcrates.CratesAPI;
-import su.nightexpress.excellentcrates.crate.impl.Crate;
-import su.nightexpress.excellentcrates.hologram.HologramManager;
-import su.nightexpress.excellentcrates.util.pos.WorldPos;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -46,7 +42,7 @@ import java.util.ArrayList;
 import java.util.Set;
 import java.util.UUID;
 
-/** Replaces ExcellentCrates' line-per-entity labels with private packet-rendered faces. */
+/** Renders viewer-specific label faces for placed crates. */
 final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEntitySource {
     private final ItemsAdderFurnitureAccess furniture = ItemsAdderFurnitureAccess.create();
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
@@ -60,7 +56,6 @@ final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEnt
     private Map<Anchor, Faces> displays = new ConcurrentHashMap<>();
     private Map<Anchor, ArcSceneDisplay> publicCaptions = new ConcurrentHashMap<>();
     private Map<UUID, Map<Anchor, FaceVisibility>> visibleFaces = new HashMap<>();
-    private Map<Anchor, Restoration> suppressed = new HashMap<>();
     private final BukkitTask reconcileTask;
     private final BukkitTask visibilityTask;
 
@@ -109,42 +104,24 @@ final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEnt
     private void reconcile() {
         if (closed || !initialized || reconcilePending) return;
         reconcilePending = true;
+        CrateCatalog catalog = plugin.catalog();
         var work = new Supplier<Boolean>() {
-            final boolean active = CratesAPI.isLoaded();
-            final boolean replace = active && enabled;
-            final HologramManager manager = active ? CratesAPI.getPlugin().getHologramManager().orElse(null) : null;
-            final Iterator<Crate> crates = active ? CratesAPI.getCrateManager().getCrates().iterator() : Collections.emptyIterator();
+            final Iterator<Crate> crates = enabled && catalog.isLoaded()
+                    ? catalog.getCrates().iterator() : Collections.emptyIterator();
             final Set<Anchor> desired = new HashSet<>();
-            Iterator<WorldPos> positions = Collections.emptyIterator();
+            Iterator<CratePosition> positions = Collections.emptyIterator();
             Iterator<Anchor> stale;
-            Iterator<Anchor> oldSuppressions;
             Crate crate;
 
             @Override public Boolean get() {
-                if (oldSuppressions != null) {
-                    if (!oldSuppressions.hasNext()) return true;
-                    if (!desired.contains(oldSuppressions.next())) oldSuppressions.remove();
-                } else if (stale != null) {
-                    if (!stale.hasNext()) { oldSuppressions = suppressed.keySet().iterator(); return false; }
+                if (stale != null) {
+                    if (!stale.hasNext()) return true;
                     Anchor anchor = stale.next();
                     if (!desired.contains(anchor)) remove(anchor);
                 } else if (positions.hasNext()) {
-                    WorldPos position = positions.next();
-                    if (manager != null) {
-                        if (replace) {
-                            manager.disableBlockHologram(crate, position);
-                            suppressed.put(Anchor.of(crate, position), new Restoration(manager, CratesAPI.getPlugin(),
-                                    CratesAPI.getCrateManager(), new Source(crate, position)));
-                        } else {
-                            manager.enableBlockHologram(crate, position);
-                            suppressed.remove(Anchor.of(crate, position));
-                        }
-                    }
-                    if (replace) {
-                        Anchor anchor = Anchor.of(crate, position);
-                        desired.add(anchor);
-                        reconcileDisplay(anchor, new Source(crate, position));
-                    }
+                    Anchor anchor = new Anchor(crate.getId(), positions.next());
+                    desired.add(anchor);
+                    reconcileDisplay(anchor, crate);
                 } else if (crates.hasNext()) {
                     crate = crates.next();
                     if (crate.isHologramEnabled()) positions = crate.getBlockPositions().iterator();
@@ -158,42 +135,46 @@ final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEnt
         });
     }
 
-    private void reconcileDisplay(Anchor anchor, Source source) {
-        if (!CrateShellPresence.isPresent(source.position(), furniture)) {
+    private void reconcileDisplay(Anchor anchor, Crate crate) {
+        CratePosition position = anchor.position();
+        Block shell = CrateShellPresence.findShell(plugin.getServer(), position, furniture);
+        if (shell == null) {
             remove(anchor);
             return;
         }
 
+        CrateVisualSettingsStore.Hologram visual = settings.get(anchor.settingsAnchor()).hologram();
+        Caption caption = caption(crate, position, shell, visual);
         Faces faces = entities(anchor);
         if (faces == null) {
             remove(anchor);
-            PacketTextDisplay front = spawn(source.position(), anchor);
+            PacketTextDisplay front = spawn(caption.location());
             PacketTextDisplay back;
-            try { back = spawn(source.position(), anchor); }
+            try { back = spawn(caption.location()); }
             catch (RuntimeException failure) { front.remove(); throw failure; }
             faces = new Faces(front, back);
             displays.put(anchor, faces);
         }
-        CrateVisualSettingsStore.Hologram visual = settings.get(anchor.settingsAnchor()).hologram();
-        Caption caption = caption(source.crate(), source.position(), visual);
         style(faces.front(), caption);
         style(faces.back(), caption);
         publicCaptions.put(anchor, new ArcSceneDisplay(caption.location().getWorld().getUID(),
-                "ecia:caption:" + caption.location().getWorld().getUID() + ":" + anchor.x() + ":" + anchor.y() + ":" + anchor.z(),
+                "ecia:caption:" + caption.location().getWorld().getUID() + ":" + position.x() + ":" + position.y() + ":" + position.z(),
                 PaperSceneSnapshots.pose(caption.location(), caption.transformation()), "CENTER", 15, 15,
                 visual.viewRange(), 0f, 1f,
                 new ArcSceneDisplayContent.Text(PaperSceneSnapshots.textContent(caption.text()), 512, "CENTER", 0, false, 255, true, false), null));
     }
 
-    private PacketTextDisplay spawn(WorldPos position, Anchor anchor) {
-        var visual = settings.get(anchor.settingsAnchor()).hologram();
-        PacketTextDisplay display = packetDisplays.spawnText(displayLocation(position, visual), Component.empty());
+    private PacketTextDisplay spawn(Location location) {
+        PacketTextDisplay display = packetDisplays.spawnText(location, Component.empty());
         display.setVisibleByDefault(false);
         return display;
     }
 
-    private Caption caption(Crate crate, WorldPos position, CrateVisualSettingsStore.Hologram visual) {
-        return new Caption(displayLocation(position, visual), MINI_MESSAGE.deserialize(renderText(visual.textTemplate(), crate.getName())),
+    private Caption caption(Crate crate, CratePosition position, Block shell, CrateVisualSettingsStore.Hologram visual) {
+        double top = shell.getBoundingBox().getMaxY();
+        Location location = new Location(shell.getWorld(), position.x() + 0.5 + visual.offsetX(), top + visual.offsetY(),
+                position.z() + 0.5 + visual.offsetZ(), visual.yaw(), visual.pitch());
+        return new Caption(location, MINI_MESSAGE.deserialize(renderText(visual.textTemplate(), crate.getName())),
                 new Transformation(new Vector3f(), new org.joml.Quaternionf(), new Vector3f(visual.scale()), new org.joml.Quaternionf()), visual.viewRange());
     }
 
@@ -242,13 +223,6 @@ final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEnt
             if (result.size() == limit) break;
         }
         return List.copyOf(result);
-    }
-
-    private Location displayLocation(WorldPos position, CrateVisualSettingsStore.Hologram visual) {
-        Block block = position.toBlock();
-        double top = block == null ? position.getY() + 1.0 : block.getBoundingBox().getMaxY();
-        return new Location(position.getWorld(), position.getX() + 0.5 + visual.offsetX(), top + visual.offsetY(),
-                position.getZ() + 0.5 + visual.offsetZ(), visual.yaw(), visual.pitch());
     }
 
     private Faces entities(Anchor anchor) {
@@ -349,46 +323,20 @@ final class CrateHologramService implements AutoCloseable, Listener, ArcSceneEnt
         visibilityTask.cancel();
         // Retire this service's desired handles before the shared owner's tracked closeAsync drain.
         displays.values().forEach(faces -> { faces.front().remove(); faces.back().remove(); });
-        Iterator<Restoration> restorations = suppressed.values().iterator();
         displays = new ConcurrentHashMap<>();
         publicCaptions = new ConcurrentHashMap<>();
-        suppressed = new HashMap<>();
         visibleFaces = new HashMap<>();
-        var cleanup = new Supplier<Boolean>() {
-            @Override public Boolean get() {
-                if (restorations.hasNext()) {
-                    Restoration restore = restorations.next();
-                    Source source = restore.source();
-                    if (restore.provider().isEnabled() && restore.crates().getCrateById(source.crate().getId()) == source.crate()
-                            && source.position().isChunkLoaded()) {
-                        restore.manager().enableBlockHologram(source.crate(), source.position());
-                    }
-                    restorations.remove();
-                } else return true;
-                return false;
-            }
-        };
-        plugin.runtime().submitNativeCleanup("holograms", cleanup::get);
     }
-
-    private record Restoration(HologramManager manager, Plugin provider, CrateManager crates, Source source) { }
 
     private record FaceVisibility(Faces entities, boolean front) { }
-
-    private record Source(Crate crate, WorldPos position) {
-    }
 
     private record Caption(Location location, Component text, Transformation transformation, float viewRange) { }
 
     private record Faces(PacketTextDisplay front, PacketTextDisplay back) { }
 
-    private record Anchor(String crateId, String world, int x, int y, int z) {
-        static Anchor of(Crate crate, WorldPos position) {
-            return new Anchor(crate.getId(), position.getWorldName(), position.getX(), position.getY(), position.getZ());
-        }
-
+    private record Anchor(String crateId, CratePosition position) {
         CrateVisualSettingsStore.Anchor settingsAnchor() {
-            return new CrateVisualSettingsStore.Anchor(world, x, y, z);
+            return new CrateVisualSettingsStore.Anchor(position.world(), position.x(), position.y(), position.z());
         }
     }
 }

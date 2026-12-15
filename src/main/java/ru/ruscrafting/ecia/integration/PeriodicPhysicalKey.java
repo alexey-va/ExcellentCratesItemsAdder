@@ -13,7 +13,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Owner- and calendar-window-bound identity for addon-issued physical case keys. */
+/** Owner- and calendar-window-bound identity for periodic physical case keys. */
 public final class PeriodicPhysicalKey {
     private static final byte VERSION = 1;
     private static final String DATA_PREFIX = "periodic_key_";
@@ -25,7 +25,6 @@ public final class PeriodicPhysicalKey {
     private static final NamespacedKey START_KEY = key(DATA_PREFIX + "start");
     private static final NamespacedKey EXPIRY_KEY = key(DATA_PREFIX + "expiry");
     private static final NamespacedKey ID_KEY = key(DATA_PREFIX + "id");
-    private static final NamespacedKey EXCELLENT_CRATES_KEY_ID = key("excellentcrates:key_id");
 
     private PeriodicPhysicalKey() {
     }
@@ -48,7 +47,7 @@ public final class PeriodicPhysicalKey {
 
     /**
      * Clone a configured native key item, keep its display/model metadata, and
-     * replace the native EC recognition marker with the bounded addon identity.
+     * replace the ordinary key marker with the personal time-limited identity.
      */
     public static ItemStack stamp(ItemStack nativeClone, UUID playerId, String crateId, String keyId,
             PeriodicVirtualOpening.Window window) {
@@ -68,7 +67,7 @@ public final class PeriodicPhysicalKey {
         ItemStack stamped = nativeClone.clone();
         stamped.editMeta(meta -> {
             PersistentDataContainer data = meta.getPersistentDataContainer();
-            data.remove(EXCELLENT_CRATES_KEY_ID);
+            data.remove(NativeSeasonKeys.KEY_ID);
             data.set(VERSION_KEY, PersistentDataType.BYTE, VERSION);
             data.set(OWNER_KEY, PersistentDataType.STRING, playerId.toString());
             data.set(CRATE_KEY, PersistentDataType.STRING, crateId);

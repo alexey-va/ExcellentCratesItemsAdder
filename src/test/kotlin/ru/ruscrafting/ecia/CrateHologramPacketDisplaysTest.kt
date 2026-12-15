@@ -36,18 +36,11 @@ import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.display.PacketTextDisplay
 import ru.arc.paper.display.PaperPacketDisplays
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
 import ru.ruscrafting.ecia.runtime.EciaRuntime
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.CratesPlugin
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
-import su.nightexpress.excellentcrates.hologram.HologramManager
-import su.nightexpress.excellentcrates.util.pos.WorldPos
 import java.nio.file.Path
-import java.util.Optional
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
-import java.util.function.BooleanSupplier
 import java.util.logging.Logger
 
 class CrateHologramPacketDisplaysTest {
@@ -68,11 +61,6 @@ class CrateHologramPacketDisplaysTest {
         every { plugin.runtime() } returns runtime
         every { plugin.logger } returns Logger.getLogger(javaClass.name)
         every { runtime.nativeWork() } returns queue
-        val nativeCleanup = mutableListOf<BooleanSupplier>()
-        every { runtime.submitNativeCleanup(any(), any()) } answers {
-            nativeCleanup += secondArg<BooleanSupplier>()
-            CompletableFuture.completedFuture(null)
-        }
         every { server.scheduler } returns bukkitScheduler
         every { bukkitScheduler.runTaskTimer(plugin, any<Runnable>(), any<Long>(), any<Long>()) } answers {
             timers[arg(3)] = arg(1)
@@ -83,29 +71,22 @@ class CrateHologramPacketDisplaysTest {
         every { world.name } returns "world"
         every { world.uid } returns UUID(0, 1)
         every { world.isChunkLoaded(any<Int>(), any<Int>()) } returns true
-        val position = mockk<WorldPos>()
-        every { position.world } returns world
-        every { position.worldName } returns "world"
-        every { position.x } returns 8
-        every { position.y } returns 64
-        every { position.z } returns 8
-        every { position.isChunkLoaded } returns true
+        val position = CratePosition("world", 8, 64, 8)
         val block = mockk<Block>()
+        every { block.world } returns world
         every { block.type } returns Material.ENDER_CHEST
         every { block.boundingBox } returns BoundingBox(8.0, 64.0, 8.0, 9.0, 65.0, 9.0)
-        every { position.toBlock() } returns block
+        every { server.getWorld("world") } returns world
+        every { world.getBlockAt(8, 64, 8) } returns block
         val crate = mockk<Crate>()
         every { crate.id } returns "test"
         every { crate.name } returns "Test crate"
         every { crate.isHologramEnabled } returns true
         every { crate.blockPositions } returns setOf(position)
-        val crates = mockk<CrateManager>()
-        every { crates.crates } returns setOf(crate)
-        every { crates.getCrateById("test") } returns crate
-        val nativeHolograms = mockk<HologramManager>(relaxed = true)
-        val provider = mockk<CratesPlugin>()
-        every { provider.hologramManager } returns Optional.of(nativeHolograms)
-        every { provider.isEnabled } returns true
+        val catalog = mockk<CrateCatalog>()
+        every { plugin.catalog() } returns catalog
+        every { catalog.isLoaded } returns true
+        every { catalog.crates } returns listOf(crate)
 
         val player = mockk<Player>()
         val viewerId = UUID.randomUUID()
@@ -146,12 +127,8 @@ class CrateHologramPacketDisplaysTest {
             faces[nextFace++].also { locations[it] = firstArg<Location>().clone() }
         }
         val settings = CrateVisualSettingsStore(directory, config)
-        mockkStatic(CratesAPI::class)
         mockkStatic(Bukkit::class)
         every { Bukkit.isPrimaryThread() } returns true
-        every { CratesAPI.isLoaded() } returns true
-        every { CratesAPI.getCrateManager() } returns crates
-        every { CratesAPI.getPlugin() } returns provider
         try {
             val service = CrateHologramService(plugin, settings, packetDisplays)
             try {
@@ -196,16 +173,19 @@ class CrateHologramPacketDisplaysTest {
                 verify(exactly = 0) { faces[0].remove(); faces[1].remove() }
                 verify(exactly = 3) { legacy.remove() }
                 verify(exactly = 0) { unrelated.remove(); otherKind.remove() }
+
+                every { crate.isHologramEnabled } returns false
+                timers.getValue(20L).run()
+                scheduler.tick(2)
+                assertEquals(emptyList<ru.arc.paper.api.ArcSceneDisplay>(), service.displays(sceneBounds, 128))
+                faces.forEach { verify(exactly = 1) { it.remove() } }
             } finally { service.close(); service.close() }
             faces.forEach { verify(exactly = 1) { it.remove() } }
-            nativeCleanup.forEach { while (!it.asBoolean) { } }
-            verify(exactly = 1) { nativeHolograms.enableBlockHologram(crate, position) }
             verify(exactly = 0) { packetDisplays.close(); packetDisplays.closeAsync() }
         } finally {
             queue.close()
             scope.close()
             settings.close()
-            unmockkStatic(CratesAPI::class)
             unmockkStatic(Bukkit::class)
         }
     }

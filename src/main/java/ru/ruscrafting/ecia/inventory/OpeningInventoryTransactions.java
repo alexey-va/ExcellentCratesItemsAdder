@@ -109,6 +109,20 @@ public final class OpeningInventoryTransactions {
             after[40] = null;
             reclaimedOffhand = true;
         }
+        if (!insert(player, after, rewards, allowReclaimedOffhand && reclaimedOffhand)) return Optional.empty();
+        return Optional.of(witness(player, openingId, kind, before, after));
+    }
+
+    /** A manual admin preview grant must never overwrite a pending opening's delivery receipt. */
+    public boolean grantPreview(Player player, ItemStack[] rewards) {
+        requirePlayer(player);
+        ItemStack[] after = clones(player.getInventory().getStorageContents());
+        if (rewards.length == 0 || !insert(player, after, rewards, false)) return false;
+        player.getInventory().setStorageContents(after);
+        return true;
+    }
+
+    private static boolean insert(Player player, ItemStack[] after, ItemStack[] rewards, boolean reuseOffhand) {
         for (ItemStack reward : rewards) {
             if (reward == null || reward.isEmpty() || reward.getAmount() <= 0) {
                 throw new IllegalArgumentException("Empty reward stack");
@@ -129,15 +143,15 @@ public final class OpeningInventoryTransactions {
                 after[slot].setAmount(inserted);
                 remaining -= inserted;
             }
-            if (remaining > 0 && allowReclaimedOffhand && reclaimedOffhand) {
+            if (remaining > 0 && reuseOffhand) {
                 int inserted = Math.min(remaining, maximum);
                 after[40] = reward.clone();
                 after[40].setAmount(inserted);
                 remaining -= inserted;
             }
-            if (remaining > 0) return Optional.empty();
+            if (remaining > 0) return false;
         }
-        return Optional.of(witness(player, openingId, kind, before, after));
+        return true;
     }
 
     public Outcome inspect(Player player, InventoryMutationWitness witness) {

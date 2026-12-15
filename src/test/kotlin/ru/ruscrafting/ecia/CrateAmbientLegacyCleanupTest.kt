@@ -1,5 +1,6 @@
 package ru.ruscrafting.ecia
 
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -32,12 +33,11 @@ import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
 import ru.arc.paper.display.PacketItemDisplay
 import ru.arc.paper.display.PaperPacketDisplays
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
+import ru.ruscrafting.ecia.catalog.Reward
+import ru.ruscrafting.ecia.integration.CrateItems
 import ru.ruscrafting.ecia.runtime.EciaRuntime
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.api.crate.Reward
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
-import su.nightexpress.excellentcrates.util.pos.WorldPos
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -81,17 +81,12 @@ class CrateAmbientLegacyCleanupTest {
         every { world.name } returns "world"
         every { world.isChunkLoaded(0, 0) } returns true
         val anchor = Location(world, 8.0, 64.0, 8.0)
-        val position = mockk<WorldPos>(relaxed = true)
-        every { position.world } returns world
-        every { position.worldName } returns world.name
-        every { position.x } returns 8
-        every { position.y } returns 64
-        every { position.z } returns 8
-        every { position.isChunkLoaded } returns true
-        every { position.toLocation() } answers { anchor.clone() }
+        val position = CratePosition("world", 8, 64, 8)
         val block = mockk<Block>()
         every { block.type } returns Material.ENDER_CHEST
-        every { position.toBlock() } returns block
+        every { block.location } answers { anchor.clone() }
+        every { server.getWorld("world") } returns world
+        every { world.getBlockAt(8, 64, 8) } returns block
         val items = listOf(Material.PAPER, Material.DIAMOND, Material.EMERALD).map { material ->
             mockk<ItemStack>(relaxed = true).also { item ->
                 every { item.clone() } returns item
@@ -101,13 +96,16 @@ class CrateAmbientLegacyCleanupTest {
                 every { item.itemMeta } returns null
             }
         }
-        val rewards = items.mapTo(linkedSetOf()) { item -> mockk<Reward> { every { previewItem } returns item } }
+        val rewards = items.map { mockk<Reward>() }
+        val unavailable = mockk<Reward>()
         val crate = mockk<Crate>(relaxed = true)
         every { crate.id } returns "test"
         every { crate.blockPositions } returns setOf(position)
-        every { crate.rewards } returns rewards
-        val manager = mockk<CrateManager>()
-        every { manager.crates } returns setOf(crate)
+        every { crate.rewards } returns listOf(unavailable) + rewards
+        val catalog = mockk<CrateCatalog>()
+        every { plugin.catalog() } returns catalog
+        every { catalog.isLoaded } returns true
+        every { catalog.crates } returns listOf(crate)
         val positions = List(8) { mutableListOf<Location>() }
         val transformations = List(8) { mutableListOf<Transformation>() }
         val shownItems = List(8) { mutableListOf<ItemStack>() }
@@ -140,11 +138,13 @@ class CrateAmbientLegacyCleanupTest {
                 assertEquals(items[expected.rewardIndex()], shownItems[slot].last())
             }
         }
-        mockkStatic(CratesAPI::class)
+        mockkStatic(CrateItems::class)
+        every { CrateItems.preview(unavailable, catalog) } throws IllegalStateException("Model not ready")
+        rewards.zip(items).forEach { (reward, item) ->
+            every { CrateItems.preview(reward, catalog) } returns item
+        }
         mockkStatic(Bukkit::class)
         every { Bukkit.isPrimaryThread() } returns true
-        every { CratesAPI.isLoaded() } returns true
-        every { CratesAPI.getCrateManager() } returns manager
         try {
             val service = CrateAmbientEffectService(plugin, settings, packetDisplays)
             try {
@@ -154,6 +154,7 @@ class CrateAmbientLegacyCleanupTest {
                 transformations.forEach { it.clear() }
                 val unrelatedWork = queue.submit({ true }) { false }
 
+                clearMocks(world, answers = false)
                 repeat(50) { animationTick.run() }
                 assertTrue(positions.all { it.isEmpty() } && transformations.all { it.isEmpty() } && shownItems.all { it.isEmpty() })
                 verify(exactly = 0) { world.isChunkLoaded(0, 0) }
@@ -249,7 +250,7 @@ class CrateAmbientLegacyCleanupTest {
             queue.close()
             scope.close()
             settings.close()
-            unmockkStatic(CratesAPI::class)
+            unmockkStatic(CrateItems::class)
             unmockkStatic(Bukkit::class)
         }
     }

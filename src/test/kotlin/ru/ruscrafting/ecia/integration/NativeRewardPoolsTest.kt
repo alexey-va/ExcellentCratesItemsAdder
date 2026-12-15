@@ -7,55 +7,47 @@ import io.mockk.unmockkStatic
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import ru.arc.paper.testing.MockBukkitTestRuntime
+import ru.ruscrafting.ecia.admin.AdminCrateDescriptor
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
+import ru.ruscrafting.ecia.catalog.CrateKey
+import ru.ruscrafting.ecia.catalog.ItemSpec
+import ru.ruscrafting.ecia.catalog.Reward
 import ru.ruscrafting.ecia.inventory.NativeItemPayload
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.api.crate.Reward
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
-import su.nightexpress.excellentcrates.crate.reward.impl.CommandReward
-import su.nightexpress.nightcore.util.bridge.Software
 
 class NativeRewardPoolsTest {
     @Test
-    fun acceptsExcellentCratesNormalizedPlayerPlaceholder() {
-        assertTrue(NativeRewardPools.isArcRewardIssue("arc-reward-issue %player_name% case_mounts blaze".split(" ").toTypedArray()))
-        assertTrue(NativeRewardPools.isArcRewardIssue("arc-reward-issue %player% case_mounts blaze".split(" ").toTypedArray()))
-        assertFalse(NativeRewardPools.isArcRewardIssue("arc-reward-issue player case_mounts blaze".split(" ").toTypedArray()))
-    }
-
-    @Test
     fun newlyLoadedPoolsReflectAddedRemovedRewardsAndEditedWeightsWithoutPreparingProviders() {
         MockBukkitTestRuntime.open().use {
-            mockkStatic(CratesAPI::class, Software::class)
+            mockkStatic(CrateItems::class)
             try {
-                // EC initializes native item defaults while loading Config; its text bridge is unrelated to pool selection.
-                every { Software.get() } returns mockk(relaxed = true)
-                val crate = mockk<Crate>(relaxed = true)
-                val manager = mockk<CrateManager>()
-                every { CratesAPI.getCrateManager() } returns manager
-                every { manager.getCrateById("case_daily") } returns crate
-                every { crate.id } returns "case_daily"
-                val keys = mockk<NativeSeasonKeys>()
-                every { keys.cost(crate) } returns NativeSeasonKeys.KeyCost("daily", 1)
-                fun reward(id: String, weight: Double): Reward = mockk<CommandReward>(relaxed = true).also { reward ->
-                    every { reward.id } returns id
-                    every { reward.weight } returns weight
-                    every { reward.commands } returns listOf("arc-reward-issue %player_name% case_daily $id")
-                    every { reward.previewItem } returns ItemStack(Material.PAPER)
-                }
-                var currentRewards = setOf(reward("removed", 30.0), reward("kept", 70.0))
+                val crate = mockk<Crate>()
+                val catalog = mockk<CrateCatalog>()
+                every { catalog.getCrateById("case_daily") } returns crate
+                every { catalog.isLoaded } returns true
+                every { crate.name } returns "Daily"
+                every { crate.cost } returns AdminCrateDescriptor.NativeKeyCost("cost", "daily", 1, true)
+                val model = ItemSpec("itemsadder", "demo:daily", 1, 0)
+                every { catalog.getKeyById("daily") } returns CrateKey("daily", "Daily key", model)
+                every { CrateItems.resolve(model, catalog) } answers { ItemStack(Material.PAPER) }
+                fun reward(id: String, weight: Double) = Reward(
+                    id, id, weight, listOf("Description"), Reward.CatalogEntry("case_daily", id), model,
+                )
+                var currentRewards = listOf(reward("removed", 30.0), reward("kept", 70.0))
                 every { crate.rewards } answers { currentRewards }
                 val payload = NativeItemPayload()
+                val keys = NativeSeasonKeys(catalog)
                 val issues = mutableListOf<String>()
-                val pools = NativeRewardPools(keys, CatalogRewardBridge(payload), payload, issues::add)
+                val bridge = CatalogRewardBridge(payload)
+                val pools = NativeRewardPools(keys, bridge, payload, issues::add)
                 val settings = ManagedCratesSettings.CaseSettings("case_daily", 1, 0, 1, "")
 
                 val before = pools.loadCurrent(settings)!!
-                currentRewards = setOf(reward("kept", 40.0), reward("added", 60.0))
+                currentRewards = listOf(reward("kept", 40.0), reward("added", 60.0))
                 val after = pools.loadCurrent(settings)!!
 
                 assertEquals(listOf("kept", "removed"), before.rewards().map { it.id() })
@@ -66,8 +58,25 @@ class NativeRewardPoolsTest {
                     payload.read(it.deliveryPayload(), CatalogRewardBridge.Recipe::class.java).provider() ==
                         CatalogRewardBridge.Provider.ARC_CURRENT
                 })
+
+                // A preview of a key is inert. Only the frozen delivery recipe contains a spendable item.
+                val keyPreview = ItemSpec("excellentcrates_key", "daily", 2, 0)
+                val stamped = keys.create("daily", 2)
+                every { CrateItems.resolve(keyPreview, catalog) } answers { stamped.clone() }
+                currentRewards = listOf(Reward("bonus", "<green>Prize", 1.0, listOf("Lore"),
+                    Reward.KeyGrant("daily", 2), keyPreview))
+                val bonus = requireNotNull(pools.loadCurrent(settings)) { issues.joinToString() }.rewards().single()
+                val shown = payload.items(bonus.previewPayload()).single()
+                assertEquals(CrateItems.text("<green>Prize"), shown.itemMeta.displayName())
+                assertEquals(listOf(CrateItems.text("Lore")), shown.itemMeta.lore())
+                assertTrue(keys.identify(shown).isEmpty)
+                val prize = bridge.materialize(bonus)!!.single()
+                assertEquals(2, prize.amount)
+                assertTrue(keys.matches("daily").test(prize))
+                assertNull(pools.loadCurrent(ManagedCratesSettings.CaseSettings("case_daily", 1, 0, 2, "")))
+                assertTrue(issues.single().contains("insufficient rewards"))
             } finally {
-                unmockkStatic(CratesAPI::class, Software::class)
+                unmockkStatic(CrateItems::class)
             }
         }
     }

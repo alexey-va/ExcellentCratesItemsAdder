@@ -32,7 +32,6 @@ class CrateChatNoticeTest : FunSpec({
         "managed.vetoed",
         "managed.no-key",
         "managed.no-key-until-reset",
-        "managed.native-command",
         "managed.key-not-consumed",
         "managed.review",
         "managed.pending",
@@ -40,7 +39,7 @@ class CrateChatNoticeTest : FunSpec({
         "managed.inventory-full",
     )
 
-    test("renders all 16 notices in Russian for Russian and English clients") {
+    test("renders all current notices in Russian for Russian and English clients") {
         val root = Files.createTempDirectory("ecia-chat-notices-")
         try {
             val locale = EciaLocale(root, emptyMap())

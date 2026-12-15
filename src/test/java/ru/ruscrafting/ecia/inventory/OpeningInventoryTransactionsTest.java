@@ -67,6 +67,22 @@ class OpeningInventoryTransactionsTest {
         }
     }
 
+    @Test void manualPreviewGrantIsAllOrNothingAndDoesNotTouchOpeningReceipt() {
+        try (var runtime = MockBukkitTestRuntime.Companion.open()) {
+            var player = runtime.addPlayer("CrateQA");
+            var transactions = new OpeningInventoryTransactions(new NativeItemPayload(), p -> fail("No journal save expected"), () -> true);
+            var receipt = NamespacedKey.fromString("ecia:last_reward_delivery");
+            player.getPersistentDataContainer().set(receipt, PersistentDataType.STRING, "existing");
+            for (int slot = 0; slot < 36; slot++) player.getInventory().setItem(slot, new ItemStack(Material.STONE, 64));
+            player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 63));
+            assertFalse(transactions.grantPreview(player, new ItemStack[]{new ItemStack(Material.DIAMOND), new ItemStack(Material.EMERALD)}));
+            assertEquals(63, player.getInventory().getItem(0).getAmount());
+            assertTrue(transactions.grantPreview(player, new ItemStack[]{new ItemStack(Material.DIAMOND)}));
+            assertEquals(64, player.getInventory().getItem(0).getAmount());
+            assertEquals("existing", player.getPersistentDataContainer().get(receipt, PersistentDataType.STRING));
+        }
+    }
+
     @Test void changedInventoryRejectsStalePlanAndSaveFailureStaysUncertain() {
         try (var runtime = MockBukkitTestRuntime.Companion.open()) {
             var player = runtime.addPlayer("CrateQA");

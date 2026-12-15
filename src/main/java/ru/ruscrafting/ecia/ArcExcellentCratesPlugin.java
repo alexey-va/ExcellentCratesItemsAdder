@@ -2,7 +2,8 @@ package ru.ruscrafting.ecia;
 
 import org.bukkit.entity.Player;
 import org.bukkit.Location;
-import org.bukkit.plugin.Plugin;
+import ru.ruscrafting.ecia.admin.CratePositionEdits;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
 import org.bukkit.plugin.java.JavaPlugin;
 import ru.ruscrafting.ecia.api.CrateLocationService;
 import ru.ruscrafting.ecia.api.CrateAcquisitionSnapshot;
@@ -34,7 +35,7 @@ import java.util.function.BiFunction;
 
 public class ArcExcellentCratesPlugin extends JavaPlugin {
     private static final String LEGACY_DATA_FOLDER = "ExcellentCratesItemsAdder";
-    private CrateRegistry registry;
+    private volatile CrateCatalog catalog = CrateCatalog.empty();
     private CrateProtectionListener protectionListener;
     private EciaRuntime runtime;
     private ManagedCratesService managedCrates;
@@ -69,8 +70,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
             ArcActivityTelemetryBridge.INSTANCE.install();
             ru.arc.core.PaperArcRuntime.installScheduling(this);
             storage = new ru.arc.core.BoundedAsyncExecutor("arc-excellent-crates", 1, 256);
-            Path worldContainer = getServer().getWorldContainer().toPath();
-            var prepared = storage.submit(() -> prepare(worldContainer)).get();
+            var prepared = storage.submit(this::prepare).get();
             finishEnable(prepared, cleanup);
         } catch (Exception | LinkageError failure) { failStartup("Could not start ArcExcellentCrates", failure); }
     }
@@ -80,19 +80,21 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         getServer().getPluginManager().disablePlugin(this);
     }
 
-    private Prepared prepare(Path worldContainer) {
+    private Prepared prepare() {
         migrateLegacyDataFolder();
         saveDefaultConfig();
         reloadConfig();
         var logging = new ru.arc.config.Config(getDataFolder().toPath(), "modules/logging.yml");
         var locale = new EciaLocale(getDataFolder().toPath(), legacyMessages());
-        Path configured = Path.of(getConfig().getString("excellent-crates-directory", "plugins/ExcellentCrates/crates"));
-        Path directory = configured.isAbsolute() ? configured : worldContainer.resolve(configured).normalize();
-        var loadedRegistry = new CrateRegistry(directory, getLogger()::warning);
-        int count = loadedRegistry.reload();
+        CrateCatalog loaded;
+        try {
+            loaded = CrateCatalog.load(getDataFolder().toPath());
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException("Invalid crate catalog", failure);
+        }
         var visuals = new CrateVisualSettingsStore(this, storage);
         visualSettings = visuals;
-        return new Prepared(logging, locale, loadedRegistry, visuals, count);
+        return new Prepared(logging, locale, loaded, visuals);
     }
 
     private void finishEnable(Prepared prepared, ArcNativeCleanupService cleanup) {
@@ -108,26 +110,21 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
             sender.sendMessage(locale.renderPadded("key-shop.unavailable", sender, Map.of()));
             return true;
         });
-        registry = prepared.registry();
-        int count = prepared.count();
+        catalog = prepared.catalog();
+        if (catalog.isLoaded() && getServer().getPluginManager().getPlugin("ExcellentCrates") != null) {
+            throw new IllegalStateException("Remove ExcellentCrates before activating the local crate catalog");
+        }
         startCrateReadNetwork();
         registerCrateLocationService();
-        String previewCommand = getConfig().getString(
-                "preview-command",
-                "excellentcrates preview <crate> <player>"
-        );
-        protectionListener = new CrateProtectionListener(registry, runtime, locale.render("protected"), previewCommand);
+        protectionListener = new CrateProtectionListener(catalog, runtime, locale.render("protected"));
         getServer().getPluginManager().registerEvents(protectionListener, this);
         visualSettings = registerService(prepared.visuals());
         runtime.registerStorageFlush(visualSettings::flushLatest);
 
-        long refreshTicks = Math.max(20L, getConfig().getLong("registry-refresh-ticks", 100L));
-        var activeRegistry = registry;
-        runtime.scheduleRegistryRefresh(refreshTicks, () -> activeRuntime.updateRegistrySize(activeRegistry.reload()));
-        runtime.updateRegistrySize(count);
-        runtime.info("Protecting {} ExcellentCrates furniture position(s).", count);
+        refreshRegistry();
+        runtime.info("Protecting {} crate position(s).", catalog.positionCount());
         NetworkKeyReceiver networkKeyReceiver = registerService(new NetworkKeyReceiver(this));
-        if (getServer().getPluginManager().isPluginEnabled("ExcellentCrates")) {
+        if (catalog.isLoaded()) {
             try {
                 crateHolograms = registerService(new CrateHologramService(this, visualSettings, packetDisplays));
                 ambientEffects = registerService(new CrateAmbientEffectService(this, visualSettings, packetDisplays));
@@ -139,11 +136,12 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                 runtime.error("Compact crate holograms are unavailable: {}", failure.toString());
             }
         }
-        if (getServer().getPluginManager().isPluginEnabled("ExcellentCrates")
+        if (catalog.isLoaded()
                 && getServer().getPluginManager().isPluginEnabled("ARC")) {
             try {
                 ItemsAdderFurnitureAccess furniture = ItemsAdderFurnitureAccess.create();
-                visualEditor = registerService(new CrateVisualEditor(this, visualSettings, furniture, anchor -> {
+                var positionEdits = registerService(new CratePositionEdits(this));
+                visualEditor = registerService(new CrateVisualEditor(this, positionEdits, visualSettings, furniture, anchor -> {
                     if (crateHolograms != null) crateHolograms.refresh(anchor);
                     if (ambientEffects != null) ambientEffects.refresh();
                     if (keyShop != null) keyShop.reload();
@@ -152,7 +150,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                 }));
                 protectionListener.setVisualEditorHandler(visualEditor::open);
                 CrateOpeningEffects openingEffects = registerService(new CrateOpeningEffects(furniture, ambientEffects));
-                registerService(new ArcCrateCommand(this, registry, furniture, networkKeyReceiver, () -> {
+                registerService(new ArcCrateCommand(this, positionEdits, furniture, networkKeyReceiver, () -> {
                     if (crateHolograms != null) crateHolograms.reload();
                     if (ambientEffects != null) ambientEffects.refresh();
                     return kotlin.Unit.INSTANCE;
@@ -213,7 +211,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                 : CompletableFuture.failedFuture(aggregate(failures));
         if (!failures.isEmpty()) getLogger().log(java.util.logging.Level.SEVERE,
                 "Could not close ArcExcellentCrates storage", aggregate(failures));
-        registry = null;
+        catalog = CrateCatalog.empty();
         protectionListener = null;
         managedCrates = null;
         keyShop = null;
@@ -240,20 +238,21 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         return result;
     }
 
-    public void refreshRegistry() {
-        var active = runtime;
-        if (active == null) return;
-        var activeRegistry = registry;
-        active.storage().submit(activeRegistry::reload).whenComplete((size, failure) -> {
-            if (failure != null) getLogger().log(java.util.logging.Level.WARNING, "Could not refresh crate registry", failure);
-            else active.updateRegistrySize(size);
-        });
+    public boolean isPoolReady(String crateId) {
+        return managedCrates != null && managedCrates.isPoolReady(crateId);
     }
 
-    private record Prepared(ru.arc.config.Config logging, EciaLocale locale, CrateRegistry registry,
-                            CrateVisualSettingsStore visuals, int count) { }
+    public CrateCatalog catalog() {
+        return catalog;
+    }
 
-    /** Shared runtime for later feature-service composition. */
+    public void refreshRegistry() {
+        if (runtime != null) runtime.updateRegistrySize(catalog.positionCount());
+    }
+
+    private record Prepared(ru.arc.config.Config logging, EciaLocale locale, CrateCatalog catalog,
+                            CrateVisualSettingsStore visuals) { }
+
     public EciaRuntime runtime() {
         return runtime;
     }
@@ -268,8 +267,8 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
 
     /** Stable read-only boundary used by optional player-facing integrations. */
     public boolean isCrateLocation(Location location) {
-        return registry != null && location != null && location.getWorld() != null
-                && registry.contains(CratePosition.from(location));
+        return location != null && location.getWorld() != null
+                && catalog.getCrateAt(CratePosition.from(location)) != null;
     }
 
     private void registerCrateLocationService() {
@@ -277,7 +276,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                 new CrateLocationServiceRegistration(this, new CrateLocationService() {
                     @Override
                     public boolean isCrateLocation(Location location) {
-                        return isManagedCrateLocation(location);
+                        return ArcExcellentCratesPlugin.this.isCrateLocation(location);
                     }
 
                     @Override
@@ -295,7 +294,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                     @Override
                     public CompletableFuture<List<CrateAcquisitionSnapshot>> acquisitionSnapshotsAsync() {
                         requirePaperThread();
-                        if (nativeCratesEnabled()) return localAcquisitionSnapshots();
+                        if (ownsCatalog()) return localAcquisitionSnapshots();
                         var network = crateReadNetwork;
                         return network == null ? CompletableFuture.completedFuture(List.of())
                                 : network.thenCompose(CrateReadNetwork::acquisitionSnapshotsAsync)
@@ -305,7 +304,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
                     @Override
                     public CompletableFuture<org.bukkit.inventory.ItemStack> keyTemplateAsync(String keyId) {
                         requirePaperThread();
-                        if (nativeCratesEnabled()) return CompletableFuture.completedFuture(localKeyTemplate(keyId));
+                        if (ownsCatalog()) return CompletableFuture.completedFuture(localKeyTemplate(keyId));
                         var network = crateReadNetwork;
                         return network == null ? CompletableFuture.completedFuture(null)
                                 : network.thenCompose(reader -> reader.keyTemplateAsync(keyId))
@@ -327,7 +326,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
             var redis = PaperRedisClient.openPrimary(service, owner);
             CrateReadNetwork reader = null;
             try {
-                reader = new CrateReadNetwork(redis, this::nativeCratesEnabled,
+                reader = new CrateReadNetwork(redis, this::ownsCatalog,
                         this::localAcquisitionSnapshots, this::localKeyTemplate,
                         NativePaperItemStackBinaryCodec.INSTANCE, System::currentTimeMillis,
                         scheduler, ArcTaskRedisRequestTimeoutScheduler.INSTANCE);
@@ -355,8 +354,8 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         });
     }
 
-    private boolean nativeCratesEnabled() {
-        return isEnabled() && getServer().getPluginManager().isPluginEnabled("ExcellentCrates");
+    private boolean ownsCatalog() {
+        return isEnabled() && catalog.isLoaded();
     }
 
     private CompletableFuture<List<CrateAcquisitionSnapshot>> localAcquisitionSnapshots() {
@@ -378,18 +377,6 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         crateLocationRegistration = null;
     }
 
-    private boolean isManagedCrateLocation(Location location) {
-        if (location == null || location.getWorld() == null) return false;
-
-        boolean firstPartyLocation = isCrateLocation(location);
-        Plugin nativeCrates = getServer().getPluginManager().getPlugin("ExcellentCrates");
-        if (nativeCrates == null) return firstPartyLocation;
-        if (!nativeCrates.isEnabled()) {
-            throw new IllegalStateException("ExcellentCrates is installed but disabled");
-        }
-        return firstPartyLocation || NativeExcellentCratesLocationLookup.isCrateAt(location);
-    }
-
     /** Register a managed preview route without coupling protection to domain services. */
     public void setManagedPreviewHandler(BiFunction<Player, String, Boolean> handler) {
         if (protectionListener == null) {
@@ -404,7 +391,7 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         }
     }
 
-    public void setManagedOpenHandler(BiFunction<Player, String, Boolean> handler) {
+    public void setManagedOpenHandler(BiFunction<Player, CrateVisualTarget, Boolean> handler) {
         if (protectionListener == null) throw new IllegalStateException("Crate protection is not enabled");
         protectionListener.setManagedOpenHandler(handler);
     }

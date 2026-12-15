@@ -14,7 +14,7 @@ import java.util.UUID;
  * Calendar windows and legacy-stable identities for local, personal case entitlements.
  * Physical auto-key grants reuse these identities to prevent a second grant in
  * a window already consumed by the former virtual flow. This is not replicated across independent plugin
- * data directories; only one ExcellentCrates-authoritative server may enable
+ * data directories; only one server with a local catalog may enable
  * these windows for a player/case pair.
  */
 public final class PeriodicVirtualOpening {

@@ -3,10 +3,10 @@ version: ${version}
 main: ru.ruscrafting.ecia.ArcExcellentCratesPlugin
 provides: [ExcellentCratesItemsAdder]
 api-version: "1.21"
-description: RusCrafting crate integration with protected anchors, display visuals, and durable delivery recovery.
+description: RusCrafting crates with protected anchors, display visuals, and durable delivery recovery.
 authors: [alexey-va]
 depend: [ArcCore, packetevents, ARC]
-softdepend: [ExcellentCrates, ItemsAdder, HuskSync, RedisEconomy]
+softdepend: [ItemsAdder, HuskSync, RedisEconomy]
 commands:
   cratekeys:
     description: Opens the spawn key merchant's shop.

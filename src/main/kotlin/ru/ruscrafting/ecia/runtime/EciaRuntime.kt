@@ -3,7 +3,6 @@ package ru.ruscrafting.ecia.runtime
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.config.Config
 import ru.arc.core.PaperArcRuntime
-import ru.arc.core.ScheduledTask
 import ru.arc.core.Tasks
 import ru.arc.logging.ArcLogging
 import ru.arc.logging.LoggingConfigSource
@@ -19,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.BooleanSupplier
 
 /**
- * Composition root for the addon's shared lifecycle, scheduler and diagnostics.
+ * Composition root for the plugin's shared lifecycle, scheduler and diagnostics.
  *
  * Paper calls [create] and [close] on its primary thread. The registry and
  * durable stores only publish bounded counters to the health probe; the probe
@@ -150,19 +149,6 @@ class EciaRuntime private constructor(
 
     /** Register an owned service so lifecycle shutdown closes it exactly once. */
     fun <T : AutoCloseable> registerService(service: T): T = lifecycle.own(service)
-
-    /** Schedule asynchronous registry reconciliation inside the lifecycle scope. */
-    fun scheduleRegistryRefresh(periodTicks: Long, reload: Runnable): ScheduledTask? {
-        require(periodTicks > 0) { "Registry refresh period must be positive" }
-        return lifecycle.tasks.runTimerAsync(periodTicks, periodTicks) { reload.run() }
-    }
-
-    /** Marshal a provider preview dispatch to the primary server thread. */
-    fun runSync(action: Runnable): ScheduledTask? = lifecycle.tasks.runSync { action.run() }
-
-    /** Dispatch a configured console command from a primary-thread callback. */
-    fun dispatchConsole(command: String): Boolean =
-        plugin.server.dispatchCommand(plugin.server.consoleSender, command)
 
     fun info(message: String, vararg arguments: Any?) = ArcLogging.info(message, *arguments)
 

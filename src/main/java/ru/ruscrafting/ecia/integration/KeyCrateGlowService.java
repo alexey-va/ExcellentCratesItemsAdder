@@ -26,9 +26,9 @@ import ru.arc.paper.display.PacketItemDisplay;
 import ru.arc.paper.display.PaperPacketDisplays;
 import ru.ruscrafting.ecia.ArcExcellentCratesPlugin;
 import ru.ruscrafting.ecia.CrateAmbientEffectService;
-import su.nightexpress.excellentcrates.util.pos.WorldPos;
-import su.nightexpress.excellentcrates.CratesAPI;
-import su.nightexpress.excellentcrates.crate.impl.Crate;
+import ru.ruscrafting.ecia.CratePosition;
+import ru.ruscrafting.ecia.catalog.Crate;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -101,13 +101,14 @@ final class KeyCrateGlowService implements AutoCloseable, Listener {
         if (closed || !initialized || pending) return;
         pending = true;
         long expected = generation;
+        CrateCatalog catalog = plugin.catalog();
         var work = new Supplier<Boolean>() {
-            final boolean active = plugin.getConfig().getBoolean("case-key-glow.enabled", true) && CratesAPI.isLoaded();
+            final boolean active = plugin.getConfig().getBoolean("case-key-glow.enabled", true) && catalog.isLoaded();
             final Iterator<ManagedCratesSettings.CaseSettings> configured = active ? cases.values().iterator() : Collections.emptyIterator();
             final List<KeyCrateGlowPlan.Target> targets = new ArrayList<>();
             final Set<MarkerKey> desired = new HashSet<>();
             final double range = Math.max(1.0D, plugin.getConfig().getDouble("case-key-glow.range", DEFAULT_RANGE));
-            Iterator<WorldPos> positions = Collections.emptyIterator();
+            Iterator<CratePosition> positions = Collections.emptyIterator();
             Iterator<? extends Player> players;
             Iterator<MarkerKey> stale;
             Crate crate;
@@ -132,13 +133,20 @@ final class KeyCrateGlowService implements AutoCloseable, Listener {
                     } else if (players.hasNext()) { player = players.next(); targetIndex = 0; }
                     else stale = markers.keySet().iterator();
                 } else if (positions.hasNext()) {
-                    WorldPos position = positions.next();
+                    CratePosition position = positions.next();
                     targets.add(new KeyCrateGlowPlan.Target(crate.getId(), cost.keyId(), NativeSeasonKeys.LEGACY_SEASON,
-                            position.getWorldName(), position.getX(), position.getY(), position.getZ(), currentCase.freeOpenPeriod()));
+                            position.world(), position.x(), position.y(), position.z(), currentCase.freeOpenPeriod()));
                 } else if (configured.hasNext()) {
                     currentCase = configured.next();
-                    crate = CratesAPI.getCrateManager().getCrateById(currentCase.crateId());
-                    if (crate != null) { cost = keys.cost(crate); positions = crate.getBlockPositions().iterator(); }
+                    crate = catalog.getCrateById(currentCase.crateId());
+                    if (crate != null) {
+                        try {
+                            cost = keys.cost(crate);
+                        } catch (IllegalStateException invalid) {
+                            return false;
+                        }
+                        positions = crate.getBlockPositions().iterator();
+                    }
                 } else players = active && !targets.isEmpty()
                         ? plugin.getServer().getOnlinePlayers().iterator() : Collections.emptyIterator();
                 return false;

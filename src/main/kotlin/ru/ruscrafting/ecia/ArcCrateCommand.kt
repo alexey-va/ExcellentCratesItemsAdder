@@ -6,7 +6,8 @@ import net.kyori.adventure.text.format.TextDecoration
 import org.bukkit.FluidCollisionMode
 import org.bukkit.Material
 import org.bukkit.block.Block
-import org.bukkit.block.data.Directional
+import org.bukkit.block.Container
+import org.bukkit.block.data.BlockData
 import org.bukkit.command.Command
 import org.bukkit.command.CommandSender
 import org.bukkit.command.TabExecutor
@@ -25,12 +26,13 @@ import ru.arc.paper.menu.PaperDialogNavigation
 import ru.arc.paper.menu.PaperDialogRuntime
 import ru.arc.paper.menu.PaperDialogScreen
 import ru.arc.paper.menu.PaperDialogTextInput
+import ru.ruscrafting.ecia.admin.CratePositionEdits
+import ru.ruscrafting.ecia.admin.VANILLA_SHELLS
+import ru.ruscrafting.ecia.admin.placeVanilla
+import ru.ruscrafting.ecia.catalog.Crate
 import ru.ruscrafting.ecia.integration.CrateModelPairing
 import ru.ruscrafting.ecia.integration.ItemsAdderFurnitureAccess
 import ru.ruscrafting.ecia.integration.NativeSeasonKeys
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.crate.cost.entry.impl.KeyCostEntry
-import su.nightexpress.excellentcrates.crate.impl.Crate
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -38,13 +40,12 @@ import kotlin.math.roundToInt
 /** Standalone administrator entry point for placement, editing guidance, and network key grants. */
 internal class ArcCrateCommand(
     private val plugin: ArcExcellentCratesPlugin,
-    private val registry: CrateRegistry,
+    private val edits: CratePositionEdits,
     private val furniture: ItemsAdderFurnitureAccess,
     private val receiver: NetworkKeyReceiver,
     private val refreshed: () -> Unit,
 ) : TabExecutor, AutoCloseable {
     private val dialogs = PaperDialogRuntime(plugin)
-    private val nativeKeys = NativeSeasonKeys()
     private val command = checkNotNull(plugin.getCommand(COMMAND)) { "Missing /$COMMAND in plugin.yml" }
 
     init {
@@ -173,7 +174,7 @@ internal class ArcCrateCommand(
     }
 
     private fun openPools(player: Player, target: Block) {
-        val crates = CratesAPI.getCrateManager().crates.sortedBy { it.id }
+        val crates = plugin.catalog().crates.sortedBy { it.id }
         if (crates.isEmpty()) {
             message(player, "placement.no-pools")
             return
@@ -196,10 +197,7 @@ internal class ArcCrateCommand(
     private fun openModels(player: Player, target: Block, crate: Crate, requestedPage: Int) {
         val registered = furniture.models().filter { CrateModelPairing.isShellCandidate(it.namespacedId()) }
         val models = buildList {
-            add(Model.Vanilla(Material.CHEST))
-            add(Model.Vanilla(Material.TRAPPED_CHEST))
-            add(Model.Vanilla(Material.BARREL))
-            add(Model.Vanilla(Material.ENDER_CHEST))
+            VANILLA_SHELLS.forEach { add(Model.Vanilla(it)) }
             addAll(registered.map { Model.ItemsAdder(it.namespacedId()) })
         }
         val pages = maxOf(1, (models.size + PAGE_SIZE - 1) / PAGE_SIZE)
@@ -240,44 +238,43 @@ internal class ArcCrateCommand(
             message(player, "placement.occupied")
             return
         }
-        val previous = crate.blockPositions.mapNotNull { it.toLocation() }
-        val shellPlaced = when (model) {
-            is Model.Vanilla -> placeVanilla(player, target, model.material)
-            is Model.ItemsAdder -> furniture.spawn(model.id, target).isPresent
-        }
-        if (!shellPlaced) {
-            message(player, "placement.failed")
-            return
-        }
-        val manager = CratesAPI.getCrateManager()
-        runCatching {
-            manager.removeCratePositions(crate)
-            crate.addBlockPosition(target.location)
-            crate.saveForce()
-            manager.addCratePositions(crate)
-            crate.recreateHologram()
-        }.onSuccess {
+        var vanilla: BlockData? = null
+        var carrier: UUID? = null
+        val admitted = edits.submit(crate, target, adding = true, changeShell = {
+            when (model) {
+                is Model.Vanilla -> placeVanilla(target, model.material, player.facing).also {
+                    if (it) vanilla = target.blockData
+                }
+                is Model.ItemsAdder -> {
+                    carrier = furniture.spawn(model.id, target).orElse(null)?.entity()?.uniqueId
+                    carrier != null
+                }
+            }
+        }, rollback = {
+            when (model) {
+                is Model.Vanilla -> {
+                    check(target.blockData == vanilla && (target.state as? Container)?.snapshotInventory?.isEmpty != false)
+                    target.type = Material.AIR
+                }
+                is Model.ItemsAdder -> {
+                    check(furniture.at(target).orElse(null)?.entity()?.uniqueId == carrier && furniture.remove(target))
+                }
+            }
+        }) { saved ->
+            if (!saved) {
+                if (player.isOnline) message(player, "placement.failed")
+                return@submit
+            }
             plugin.refreshRegistry()
             refreshed()
-            player.closeInventory()
+            if (!player.isOnline) return@submit
             message(player, "placement.placed", mapOf(
                 "crate" to crate.id,
                 "model" to model.id,
                 "position" to "${target.world.name} ${target.x}, ${target.y}, ${target.z}",
             ))
-        }.onFailure { failure ->
-            plugin.runtime().warn("Crate placement failed for {}: {}", crate.id, failure.toString())
-            rollbackShell(target, model)
-            runCatching {
-                manager.removeCratePositions(crate)
-                crate.clearBlockPositions()
-                previous.forEach(crate::addBlockPosition)
-                crate.saveForce()
-                manager.addCratePositions(crate)
-                crate.recreateHologram()
-            }
-            message(player, "placement.failed")
         }
+        if (!admitted) message(player, "placement.failed")
     }
 
     private fun openKeys(player: Player, requestedPage: Int) {
@@ -475,22 +472,16 @@ internal class ArcCrateCommand(
         } else KeyDispatchResult.FAILED
     }
 
-    private fun physicalKey(request: KeyGrantRequest): ItemStack = request.season?.let {
-        nativeKeys.create(request.keyId, it, request.amount)
-    } ?: nativeKeys.create(request.keyId, request.amount)
+    private fun physicalKey(request: KeyGrantRequest): ItemStack = NativeSeasonKeys(plugin.catalog()).use { keys ->
+        request.season?.let { keys.create(request.keyId, it, request.amount) }
+            ?: keys.create(request.keyId, request.amount)
+    }
 
     private fun keyChoices(): List<KeyChoice> {
-        if (!CratesAPI.isLoaded()) return emptyList()
-        val cratesByKey = linkedMapOf<String, MutableSet<String>>()
-        CratesAPI.getCrateManager().crates.forEach { crate ->
-            crate.costs.asSequence()
-                .filter { it.isEnabled }
-                .flatMap { it.entries.asSequence() }
-                .filterIsInstance<KeyCostEntry>()
-                .forEach { entry -> cratesByKey.getOrPut(entry.keyId) { linkedSetOf() }.add(crate.id) }
-        }
-        return CratesAPI.getKeyManager().keys.asSequence()
-            .filterNot { it.isVirtual }
+        val catalog = plugin.catalog()
+        if (!catalog.isLoaded) return emptyList()
+        val cratesByKey = catalog.crates.filter { it.cost.enabled() }.groupBy({ it.cost.keyId() }, { it.id })
+        return catalog.keys.asSequence()
             .filter { KeyGrantRequest.safeKeyId(it.id) }
             .map { KeyChoice(it.id, cratesByKey[it.id].orEmpty().sorted(), null) }
             .sortedBy(KeyChoice::id)
@@ -498,8 +489,7 @@ internal class ArcCrateCommand(
     }
 
     private fun knownPhysicalKey(keyId: String): Boolean {
-        if (!CratesAPI.isLoaded() || !KeyGrantRequest.safeKeyId(keyId)) return false
-        return CratesAPI.getKeyManager().getKeyById(keyId)?.isVirtual == false
+        return KeyGrantRequest.safeKeyId(keyId) && plugin.catalog().getKeyById(keyId) != null
     }
 
     private fun backends(): List<BackendServerId> = plugin.config.getStringList("key-delivery.backends")
@@ -510,30 +500,15 @@ internal class ArcCrateCommand(
     private fun deliveryTimeoutTicks(): Int = plugin.config.getInt("key-delivery.timeout-ticks", 200).coerceIn(20, 1200)
 
     private fun ready(sender: CommandSender): Boolean {
-        if (CratesAPI.isLoaded()) return true
+        if (plugin.catalog().isLoaded) return true
         message(sender, "placement.unavailable")
         return false
     }
 
-    private fun placeVanilla(player: Player, target: Block, material: Material): Boolean = runCatching {
-        target.type = material
-        val directional = target.blockData as? Directional
-        if (directional != null) {
-            directional.facing = player.facing.oppositeFace
-            target.blockData = directional
-        }
-        true
-    }.getOrDefault(false)
-
-    private fun rollbackShell(target: Block, model: Model) {
-        when (model) {
-            is Model.Vanilla -> target.type = Material.AIR
-            is Model.ItemsAdder -> furniture.remove(target)
-        }
-    }
-
-    private fun free(block: Block): Boolean = block.isEmpty
-        && CratesAPI.getCrateManager().getCrateByLocation(block.location) == null
+    private fun free(block: Block): Boolean = block.world.isChunkLoaded(block.x shr 4, block.z shr 4)
+        && block.isEmpty
+        && !plugin.catalog().isEditing(CratePosition.from(block.location))
+        && plugin.catalog().getCrateByBlock(block) == null
         && furniture.at(block).isEmpty
 
     private fun message(sender: CommandSender, key: String, values: Map<String, String> = emptyMap()) {
@@ -554,7 +529,10 @@ internal class ArcCrateCommand(
         label = text(label, color),
         width = 260,
         closeDialogBeforeAction = closeBefore,
-        onClick = action,
+        onClick = { context ->
+            if (context.player.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) action(context)
+            else message(context.player, "no-permission")
+        },
     )
 
     private fun backButton(id: String, action: (Player) -> Unit) = PaperDialogButton(
@@ -593,7 +571,6 @@ internal class ArcCrateCommand(
     override fun close() {
         if (command.executor === this) command.setExecutor(null)
         if (command.tabCompleter === this) command.tabCompleter = null
-        nativeKeys.close()
         dialogs.close()
     }
 

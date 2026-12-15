@@ -18,7 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
+import ru.ruscrafting.ecia.catalog.CatalogFixture;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,7 +41,8 @@ class CrateProtectionListenerTest {
         List<String> calls = new ArrayList<>();
         CrateProtectionListener listener = fixture.listener();
         listener.setManagedOpenHandler((player, crate) -> {
-            calls.add(crate);
+            assertEquals(fixture.location(), crate.anchor());
+            calls.add(crate.crateId());
             return true;
         });
 
@@ -51,6 +52,19 @@ class CrateProtectionListenerTest {
 
         assertTrue(event.isCancelled());
         assertEquals(List.of("case_daily"), calls);
+    }
+
+    @Test
+    void furnitureIsProtectedAndOpensPreviewInOrdinaryPlayAndCreative() throws Exception {
+        for (GameMode mode : List.of(GameMode.CREATIVE, GameMode.SURVIVAL, GameMode.ADVENTURE)) {
+            var fixture = fixture(mode);
+            var previews = new ArrayList<String>();
+            fixture.listener().setManagedPreviewHandler((player, id) -> previews.add(id));
+            var event = new TestCancellable();
+            fixture.listener().handleFurnitureDamage(fixture.player(), fixture.entity(), event);
+            assertTrue(event.isCancelled());
+            assertEquals(List.of("case_daily"), previews);
+        }
     }
 
     @Test
@@ -76,7 +90,7 @@ class CrateProtectionListenerTest {
         List<String> edits = new ArrayList<>();
         List<String> opens = new ArrayList<>();
         fixture.listener().setVisualEditorHandler((player, target) -> { edits.add(target.crateId()); return true; });
-        fixture.listener().setManagedOpenHandler((player, crate) -> { opens.add(crate); return true; });
+        fixture.listener().setManagedOpenHandler((player, crate) -> { opens.add(crate.crateId()); return true; });
         PlayerInteractEntityEvent event = new PlayerInteractEntityEvent(
                 fixture.player(), fixture.entity(), EquipmentSlot.HAND);
 
@@ -91,7 +105,7 @@ class CrateProtectionListenerTest {
     void cancelledEntityInteractionDoesNotReachKeyDebitOwner() throws Exception {
         Fixture fixture = fixture(GameMode.SURVIVAL);
         List<String> calls = new ArrayList<>();
-        fixture.listener().setManagedOpenHandler((player, crate) -> { calls.add(crate); return true; });
+        fixture.listener().setManagedOpenHandler((player, crate) -> { calls.add(crate.crateId()); return true; });
         PlayerInteractEntityEvent event = new PlayerInteractEntityEvent(
                 fixture.player(), fixture.entity(), EquipmentSlot.HAND);
         event.setCancelled(true);
@@ -107,7 +121,7 @@ class CrateProtectionListenerTest {
             List<String> calls = new ArrayList<>();
             CrateProtectionListener listener = fixture.listener();
             listener.setManagedOpenHandler((player, crate) -> {
-                calls.add(crate);
+                calls.add(crate.crateId());
                 return true;
             });
 
@@ -126,7 +140,7 @@ class CrateProtectionListenerTest {
         List<String> calls = new ArrayList<>();
         CrateProtectionListener listener = fixture.listener();
         listener.setManagedOpenHandler((player, crate) -> {
-            calls.add(crate);
+            calls.add(crate.crateId());
             return true;
         });
 
@@ -149,7 +163,7 @@ class CrateProtectionListenerTest {
         List<String> calls = new ArrayList<>();
         CrateProtectionListener listener = fixture.listener();
         listener.setManagedOpenHandler((player, crate) -> {
-            calls.add(crate);
+            calls.add(crate.crateId());
             return false;
         });
 
@@ -179,7 +193,7 @@ class CrateProtectionListenerTest {
         List<String> calls = new ArrayList<>();
         CrateProtectionListener listener = fixture.listener();
         listener.setManagedOpenHandler((player, crate) -> {
-            calls.add(crate);
+            calls.add(crate.crateId());
             return true;
         });
 
@@ -218,15 +232,8 @@ class CrateProtectionListenerTest {
             case "isSneaking" -> sneaking;
             default -> defaultValue(method.getReturnType());
         });
-        Files.writeString(directory.resolve("case_daily.yml"), """
-                Block:
-                  Positions:
-                    - '10,64,10,world'
-                """);
-        CrateRegistry registry = new CrateRegistry(directory, ignored -> { });
-        registry.reload();
-        return new Fixture(world, location, pdc, entity, player,
-                new CrateProtectionListener(registry, null, Component.text("protected"), ""));
+        return new Fixture(world, location, pdc, entity, player, new CrateProtectionListener(
+                CatalogFixture.load(directory, "10,64,10,world"), null, Component.text("protected")));
     }
 
     private static Entity entity(World world, Location location, PersistentDataContainer pdc,

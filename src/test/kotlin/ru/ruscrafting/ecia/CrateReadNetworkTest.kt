@@ -60,7 +60,7 @@ class CrateReadNetworkTest : FreeSpec({
             val remoteRedis = InMemoryRedis(ServerIdentity { "survival" })
             val sourceTasks = TestTaskScheduler()
             val remoteTasks = TestTaskScheduler()
-            val nativeId = NamespacedKey("excellentcrates", "key_id")
+            val nativeId = NamespacedKey("excellentcrates", "crate_key.id")
             val modelId = NamespacedKey("itemsadder", "id")
             val template = ItemStack(Material.PAPER).also { item ->
                 item.editMeta { meta ->

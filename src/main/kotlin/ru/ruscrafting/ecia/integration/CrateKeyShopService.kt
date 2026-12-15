@@ -21,8 +21,6 @@ import ru.ruscrafting.ecia.ArcExcellentCratesPlugin
 import ru.ruscrafting.ecia.journal.KeyShopJournal
 import ru.ruscrafting.ecia.journal.KeyShopJournal.Purchase
 import ru.ruscrafting.ecia.journal.KeyShopJournal.State
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.nightcore.util.text.NightMessage
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -39,7 +37,7 @@ class CrateKeyShopService(
     private val tasks = runtime.tasks()
     private val taskToken = tasks.token()
     private var dialogs = PaperDialogRuntime(plugin)
-    private val keys = NativeSeasonKeys()
+    private val keys = NativeSeasonKeys(plugin.catalog())
     private lateinit var journal: KeyShopJournal
     private val journalLock = Any()
     private val storageExecutor = runtime.storage()
@@ -145,7 +143,7 @@ class CrateKeyShopService(
             message(player, "key-shop.outside")
             return true
         }
-        if (tokenCurrency() == null || !CratesAPI.isLoaded()) {
+        if (tokenCurrency() == null || !plugin.catalog().isLoaded) {
             message(player, "key-shop.unavailable")
             return true
         }
@@ -370,7 +368,7 @@ class CrateKeyShopService(
 
     private fun afterCharged(context: SaleContext) {
         val purchase = context.purchase
-        val offer = resolveOffer(context.player, purchase.crateId(), purchase.priceTokens(), purchase.keyId())
+        val offer = resolveOffer(context.player, purchase.crateId(), purchase.priceTokens(), purchase.keyId(), paid = true)
         if (offer == null || !hasStorageSpace(context.player)) {
             review(context, if (offer == null) "post_charge_changed" else "post_charge_no_space")
             return
@@ -382,7 +380,7 @@ class CrateKeyShopService(
 
     private fun deliver(context: SaleContext) {
         val purchase = context.purchase
-        val offer = resolveOffer(context.player, purchase.crateId(), purchase.priceTokens(), purchase.keyId())
+        val offer = resolveOffer(context.player, purchase.crateId(), purchase.priceTokens(), purchase.keyId(), paid = true)
         if (offer == null || !hasStorageSpace(context.player)) {
             review(context, if (offer == null) "delivery_changed" else "delivery_no_space")
             return
@@ -467,14 +465,17 @@ class CrateKeyShopService(
         crateId: String,
         expectedPrice: Long,
         expectedKeyId: String? = null,
+        paid: Boolean = false,
     ): Offer? {
         val activeSettings = settings ?: return null
         if (configurationFailed || !activeSettings.enabled || !isCurrentPlayer(player)
             || !player.hasPermission(USE_PERMISSION) || !huskSyncReady(player)
             || !atMerchant(player, activeSettings)) return null
         if (crateId !in KeyShopSettings.SUPPORTED_CASES || activeSettings.prices[crateId] != expectedPrice) return null
-        if (!CratesAPI.isLoaded()) return null
-        val crate = CratesAPI.getCrateManager().getCrateById(crateId) ?: return null
+        // A model refresh may temporarily hide a pool after the payment barrier.
+        // Settle a paid sale only if the exact promised key can still be resolved.
+        if (!paid && !plugin.isPoolReady(crateId)) return null
+        val crate = plugin.catalog().getCrateById(crateId) ?: return null
         if (!crate.hasPermission(player)) return null
         val keyCost = runCatching { keys.cost(crate) }.getOrNull() ?: return null
         if (keyCost.amount() != 1) return null
@@ -482,7 +483,7 @@ class CrateKeyShopService(
         val item = runCatching { keys.createFromCurrentTemplate(keyCost.keyId(), 1) }.getOrNull() ?: return null
         val identity = keys.identify(item).orElse(null) ?: return null
         if (identity.keyId() != keyCost.keyId()) return null
-        return Offer(crateId, keyCost.keyId(), expectedPrice, NightMessage.stripAll(crate.name), item)
+        return Offer(crateId, keyCost.keyId(), expectedPrice, ru.arc.util.TextUtils.plain(crate.name), item)
     }
 
     private fun preflight(player: Player, crateId: String, displayedPrice: Long): Boolean {
@@ -507,7 +508,7 @@ class CrateKeyShopService(
             message(player, "key-shop.price-changed")
             return false
         }
-        if (tokenCurrency() == null || !CratesAPI.isLoaded()) {
+        if (tokenCurrency() == null || !plugin.catalog().isLoaded) {
             message(player, "key-shop.unavailable")
             return false
         }

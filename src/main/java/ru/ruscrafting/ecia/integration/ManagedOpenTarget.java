@@ -1,7 +1,7 @@
 package ru.ruscrafting.ecia.integration;
 
 import org.bukkit.Location;
-import su.nightexpress.excellentcrates.crate.impl.Crate;
+import ru.ruscrafting.ecia.catalog.Crate;
 
 import java.util.Objects;
 

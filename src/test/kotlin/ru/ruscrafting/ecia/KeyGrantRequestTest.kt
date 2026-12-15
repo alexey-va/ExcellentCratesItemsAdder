@@ -48,7 +48,7 @@ class KeyGrantRequestTest : FunSpec({
         KeyGrantRequest.parse("Steve", "simple", 1, "spawn", "default;op") shouldBe null
     }
 
-    test("serializes the exact physical item for a backend without ExcellentCrates") {
+    test("serializes the exact physical item for a backend without a local crate catalog") {
         MockBukkitTestRuntime.open().use {
             val requestId = UUID.fromString("d83c2c25-c728-49ab-8a80-caf247f4b0d2")
             val request = KeyGrantRequest.parse("Steve_23", "simple-key", 5, "survival", "default", requestId)!!

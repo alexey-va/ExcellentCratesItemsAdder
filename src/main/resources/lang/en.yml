@@ -30,7 +30,7 @@ command:
   source-only: "<#ffb56b>Crate management is available on Spawn. Cross-server key deliveries are received here automatically."
   usage: "<#ffd567>Usage: <white>/arc-crate</white>, <white>/arc-crate place</white>, or <white>/arc-crate key player key [amount] [server]</white>."
 key:
-  no-keys: "<#ffb56b>ExcellentCrates did not load any physical keys."
+  no-keys: "<#ffb56b>Physical keys are temporarily unavailable."
   unavailable: "<#ffb56b>The key catalog is unavailable. Check the managed case configuration."
   no-backends: "<#ffb56b>No valid servers are configured in <white>key-delivery.backends</white>."
   invalid-player: "<#ffb56b>Enter a valid Minecraft player name."
@@ -54,9 +54,9 @@ key:
 placement:
   no-target: '<#ffcc80>Look at the face next to which the crate should be placed.'
   occupied: '<#ffb56b>That spot is occupied. Choose an empty location.'
-  unavailable: '<#ffb56b>ExcellentCrates has not loaded its reward pools yet.'
+  unavailable: "<#ffb56b>Reward pools are not available yet."
   no-pools: '<#ffb56b>No reward pools were found.'
-  failed: '<#ffb56b>The crate was not placed. The location and configuration were left unchanged.'
+  failed: "<#ffb56b>Could not place the crate. Check the selected location."
   placed: "<#a6efcf>Crate <white><crate></white> placed as <white><model></white>\n   <#fff2df><position>"
 managed:
   unavailable: "This crate is temporarily unavailable.\nTry opening it again later."
@@ -64,7 +64,6 @@ managed:
   vetoed: "The server did not allow this opening.\nTry again later."
   no-key: "This crate needs a matching key.\nGet a key before opening it."
   no-key-until-reset: "Free keys: Peasant rank or higher.<newline>Play actively on Spawn for about 5 minutes.<newline>Reset: <next_reset>."
-  native-command: "Use a key at this crate's pedestal.\nLook at the crate and right-click."
   key-not-consumed: "The opening was cancelled.\nYour key was not used."
   review: "The opening result is still being checked.\nReturn to the crate a little later."
   pending: "You have an unfinished opening.\nRight-click any crate to continue."

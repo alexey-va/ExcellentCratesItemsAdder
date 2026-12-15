@@ -9,7 +9,6 @@ import ru.arc.core.whenCompleteSync
 import ru.arc.paper.api.ArcAfkProvider
 import ru.ruscrafting.ecia.ArcExcellentCratesPlugin
 import ru.ruscrafting.ecia.journal.PeriodicKeyLedger
-import su.nightexpress.nightcore.util.text.NightMessage
 import java.time.Clock
 import java.time.Duration
 import java.time.LocalDate
@@ -53,14 +52,15 @@ internal class PeriodicKeysService(
 
     fun configure(settings: ManagedCratesSettings, loadedCases: Set<String>) {
         this.settings = settings
-        this.loadedCases = loadedCases.toSet()
+        val captured = loadedCases.toSet()
+        this.loadedCases = captured
         finished = mutableMapOf()
         candidates = emptyList()
         runtime.storage().submit {
             settings.cases.values.filter { it.freeOpenPeriod() != PeriodicVirtualOpening.Period.NONE && it.crateId() in loadedCases }
                 .sortedWith(compareBy({ it.freeOpenPeriod().ordinal }, { it.crateId() }))
         }.whenCompleteSync(tasks, token) { prepared, failure ->
-            if (!closed && this.settings === settings && failure == null && prepared != null) candidates = prepared
+            if (!closed && this.settings === settings && this.loadedCases === captured && failure == null && prepared != null) candidates = prepared
         }
     }
 
@@ -83,7 +83,9 @@ internal class PeriodicKeysService(
 
     fun matches(player: Player, crateId: String, period: PeriodicVirtualOpening.Period): Predicate<ItemStack> = Predicate { item ->
         PeriodicPhysicalKey.valid(item, player.uniqueId, crateId, period, settings.freeOpeningZone(), clock.instant()) &&
-            PeriodicPhysicalKey.identify(item).map { it.id() in delivered }.orElse(false)
+            PeriodicPhysicalKey.identify(item).map {
+                it.id() in delivered && it.keyId() == plugin.catalog().getCrateById(crateId)?.cost?.keyId()
+            }.orElse(false)
     }
 
     private fun tick() {
@@ -116,9 +118,9 @@ internal class PeriodicKeysService(
                 chain = chain.thenCompose { proceed ->
                     if (!proceed) CompletableFuture.completedFuture(false) else onPaper {
                         if (!access.current(player, session) || !eligible(online, case, window)) null else {
-                            val crate = su.nightexpress.excellentcrates.CratesAPI.getCrateManager().getCrateById(case.crateId())!!
+                            val crate = plugin.catalog().getCrateById(case.crateId())!!
                             val cost = keys.cost(crate)
-                            if (cost.amount() != 1) null else Pair(cost.keyId(), NightMessage.stripAll(crate.name))
+                            if (cost.amount() != 1) null else Pair(cost.keyId(), ru.arc.util.TextUtils.plain(crate.name))
                         }
                     }.thenCompose { target ->
                         if (target == null) CompletableFuture.completedFuture(false) else issuer.grant(player, session, case.crateId(), window,
@@ -174,8 +176,8 @@ internal class PeriodicKeysService(
             || players[player.uniqueId] !== online || !online.waitComplete || !player.isOnline || !isPlaying(player)
             || !player.hasPermission("ecia.use") || !hasPeriodicKeyRank(player)) return false
         if (window != PeriodicVirtualOpening.window(case.freeOpenPeriod(), clock.instant(), settings.freeOpeningZone())) return false
-        val crate = su.nightexpress.excellentcrates.CratesAPI.getCrateManager().getCrateById(case.crateId()) ?: return false
-        return crate.hasPermission(player) && su.nightexpress.excellentcrates.CratesAPI.plugin().dataManager.isDataLoaded
+        val crate = plugin.catalog().getCrateById(case.crateId()) ?: return false
+        return crate.hasPermission(player)
     }
 
     private fun isPlaying(player: Player): Boolean = !player.isDead && player.idleDuration < MAX_IDLE_DURATION &&

@@ -1,7 +1,8 @@
 package ru.ruscrafting.ecia;
 
 import net.kyori.adventure.text.Component;
-import org.bukkit.GameMode;
+import ru.ruscrafting.ecia.catalog.CrateCatalog;
+import ru.ruscrafting.ecia.catalog.Crate;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -32,30 +33,22 @@ final class CrateProtectionListener implements Listener {
     private static final long FEEDBACK_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
     private static final long ENTITY_DUPLICATE_WINDOW_NANOS = Duration.ofMillis(50).toNanos();
 
-    private final CrateRegistry registry;
+    private final CrateCatalog catalog;
     private final EciaRuntime runtime;
     private volatile Component protectedMessage;
-    private final String previewCommand;
     private final Set<UUID> editors = new HashSet<>();
     private final Map<UUID, Long> lastFeedback = new HashMap<>();
     private final Map<UUID, EntityInteraction> lastEntityInteractions = new HashMap<>();
     private volatile BiFunction<Player, String, Boolean> managedPreviewHandler;
-    private volatile BiFunction<Player, String, Boolean> managedOpenHandler;
+    private volatile BiFunction<Player, CrateVisualTarget, Boolean> managedOpenHandler;
     private volatile BiFunction<Player, CrateVisualTarget, Boolean> visualEditorHandler;
 
-    CrateProtectionListener(CrateRegistry registry, EciaRuntime runtime, Component protectedMessage, String previewCommand) {
-        this.registry = registry;
+    CrateProtectionListener(CrateCatalog catalog, EciaRuntime runtime, Component protectedMessage) {
+        this.catalog = catalog;
         this.runtime = runtime;
         this.protectedMessage = protectedMessage;
-        this.previewCommand = previewCommand;
     }
 
-    /**
-     * Installs the managed preview route used by the legacy protection feedback
-     * event. A handler returning {@code true} owns the preview; {@code false}
-     * keeps the existing preview command.
-     * The callback runs on Paper's primary thread before any command dispatch.
-     */
     void setManagedPreviewHandler(BiFunction<Player, String, Boolean> handler) {
         this.managedPreviewHandler = handler;
     }
@@ -69,7 +62,7 @@ final class CrateProtectionListener implements Listener {
      * anchor. A handler returning {@code true} owns and cancels the entity
      * event; {@code false} preserves native entity interaction behavior.
      */
-    void setManagedOpenHandler(BiFunction<Player, String, Boolean> handler) {
+    void setManagedOpenHandler(BiFunction<Player, CrateVisualTarget, Boolean> handler) {
         this.managedOpenHandler = handler;
     }
 
@@ -100,13 +93,17 @@ final class CrateProtectionListener implements Listener {
     void handleFurnitureDamage(Player player, Entity target, Cancellable event) {
         boolean furniture = isFurnitureCarrier(target);
         CratePosition position = CratePosition.from(target.getLocation());
-        boolean registered = target.getWorld() != null && registry.contains(position);
+        if (furniture && catalog.isEditing(position)) {
+            event.setCancelled(true);
+            return;
+        }
+        boolean registered = target.getWorld() != null && catalog.getCrateAt(position) != null;
         if (!editors.contains(player.getUniqueId()) && furniture && registered && player.isSneaking()
                 && openVisualEditor(player, position, target.getLocation())) {
             event.setCancelled(true);
             return;
         }
-        if (!ProtectionPolicy.shouldProtect(player.getGameMode(), editors.contains(player.getUniqueId()), furniture, registered)) {
+        if (!ProtectionPolicy.shouldProtect(editors.contains(player.getUniqueId()), furniture, registered)) {
             return;
         }
         event.setCancelled(true);
@@ -132,12 +129,12 @@ final class CrateProtectionListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     public void onCrateBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
-        if (player.getGameMode() != GameMode.CREATIVE || editors.contains(player.getUniqueId())) {
-            return;
-        }
-        if (registry.contains(CratePosition.from(event.getBlock().getLocation()))) {
+        CratePosition position = CratePosition.from(event.getBlock().getLocation());
+        if (catalog.isEditing(position)) {
             event.setCancelled(true);
-            feedbackAndPreview(player, CratePosition.from(event.getBlock().getLocation()));
+        } else if (!editors.contains(player.getUniqueId()) && catalog.getCrateAt(position) != null) {
+            event.setCancelled(true);
+            feedbackAndPreview(player, position);
         }
     }
 
@@ -168,21 +165,16 @@ final class CrateProtectionListener implements Listener {
     }
 
     private void handleManagedOpen(Player player, Entity target, EquipmentSlot hand, Cancellable event) {
-        if (hand != EquipmentSlot.HAND) {
-            return;
-        }
-        boolean furniture = isFurnitureCarrier(target);
-        boolean registered = target.getWorld() != null
-                && registry.contains(CratePosition.from(target.getLocation()));
-        if (editors.contains(player.getUniqueId()) || !furniture || !registered) {
-            return;
-        }
+        if (!isFurnitureCarrier(target) || target.getWorld() == null) return;
         CratePosition position = CratePosition.from(target.getLocation());
-        String crateId = registry.crateId(position).orElse(null);
-        if (crateId == null) {
+        if (catalog.isEditing(position)) {
+            event.setCancelled(true);
             return;
         }
-        BiFunction<Player, String, Boolean> handler = managedOpenHandler;
+        if (hand != EquipmentSlot.HAND || editors.contains(player.getUniqueId())) return;
+        String crateId = crateId(position).orElse(null);
+        if (crateId == null) return;
+        BiFunction<Player, CrateVisualTarget, Boolean> handler = managedOpenHandler;
         if (handler == null) {
             return;
         }
@@ -202,7 +194,7 @@ final class CrateProtectionListener implements Listener {
         // invoke the durable opening route twice. Update ownership below.
         lastEntityInteractions.put(playerId, new EntityInteraction(entityId, hand, now, false));
         try {
-            boolean owned = Boolean.TRUE.equals(handler.apply(player, crateId));
+            boolean owned = Boolean.TRUE.equals(handler.apply(player, new CrateVisualTarget(crateId, target.getLocation())));
             if (owned) {
                 lastEntityInteractions.put(playerId, new EntityInteraction(entityId, hand, now, true));
                 event.setCancelled(true);
@@ -221,7 +213,7 @@ final class CrateProtectionListener implements Listener {
     }
 
     private boolean openVisualEditor(Player player, CratePosition position, org.bukkit.Location location) {
-        String crateId = registry.crateId(position).orElse(null);
+        String crateId = crateId(position).orElse(null);
         BiFunction<Player, CrateVisualTarget, Boolean> handler = visualEditorHandler;
         if (crateId == null || handler == null) return false;
         try {
@@ -232,30 +224,25 @@ final class CrateProtectionListener implements Listener {
         }
     }
 
+    private java.util.Optional<String> crateId(CratePosition position) {
+        if (catalog.isEditing(position)) return java.util.Optional.empty();
+        return java.util.Optional.ofNullable(catalog.getCrateAt(position)).map(Crate::getId);
+    }
+
     private void feedbackAndPreview(Player player, CratePosition position) {
         long now = System.nanoTime();
         Long previous = lastFeedback.put(player.getUniqueId(), now);
         if (previous == null || now - previous >= FEEDBACK_INTERVAL_NANOS) {
             player.sendActionBar(protectedMessage);
-            registry.crateId(position).ifPresent(crateId -> {
+            crateId(position).ifPresent(crateId -> {
                 BiFunction<Player, String, Boolean> handler = managedPreviewHandler;
                 if (handler != null) {
                     try {
-                        if (Boolean.TRUE.equals(handler.apply(player, crateId))) {
-                            return;
-                        }
+                        handler.apply(player, crateId);
                     } catch (RuntimeException exception) {
                         runtime.error("Managed crate preview failed for crate {}", crateId, exception);
                     }
                 }
-                runtime.runSync(() -> {
-                    String command = previewCommand
-                            .replace("<crate>", crateId)
-                            .replace("<player>", player.getName());
-                    if (!runtime.dispatchConsole(command)) {
-                        runtime.warn("Preview command was not handled for crate {}", crateId);
-                    }
-                });
             });
         }
     }

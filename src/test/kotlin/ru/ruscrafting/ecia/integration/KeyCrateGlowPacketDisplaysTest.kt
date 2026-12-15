@@ -2,8 +2,6 @@ package ru.ruscrafting.ecia.integration
 
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkStatic
-import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.mockk.verifyOrder
 import org.bukkit.Color
@@ -35,11 +33,10 @@ import ru.arc.paper.display.PacketBlockDisplay
 import ru.arc.paper.display.PacketItemDisplay
 import ru.arc.paper.display.PaperPacketDisplays
 import ru.ruscrafting.ecia.ArcExcellentCratesPlugin
+import ru.ruscrafting.ecia.CratePosition
+import ru.ruscrafting.ecia.catalog.Crate
+import ru.ruscrafting.ecia.catalog.CrateCatalog
 import ru.ruscrafting.ecia.runtime.EciaRuntime
-import su.nightexpress.excellentcrates.CratesAPI
-import su.nightexpress.excellentcrates.crate.CrateManager
-import su.nightexpress.excellentcrates.crate.impl.Crate
-import su.nightexpress.excellentcrates.util.pos.WorldPos
 import java.util.Optional
 import java.util.UUID
 import java.util.logging.Logger
@@ -94,17 +91,11 @@ class KeyCrateGlowPacketDisplaysTest {
         val crate = mockk<Crate>()
         every { crate.id } returns "test"
         every { keys.cost(crate) } returns NativeSeasonKeys.KeyCost("test_key", 1)
-        val positions = listOf(8, 12).map { x ->
-            mockk<WorldPos>().also { position ->
-                every { position.worldName } returns "world"
-                every { position.x } returns x
-                every { position.y } returns 64
-                every { position.z } returns 8
-            }
-        }
-        every { crate.blockPositions } returns positions.toSet()
-        val crates = mockk<CrateManager>()
-        every { crates.getCrateById("test") } returns crate
+        every { crate.blockPositions } returns setOf(CratePosition("world", 8, 64, 8), CratePosition("world", 12, 64, 8))
+        val catalog = mockk<CrateCatalog>()
+        every { plugin.catalog() } returns catalog
+        every { catalog.isLoaded } returns true
+        every { catalog.getCrateById("test") } returns crate
 
         val furniture = mockk<ItemsAdderFurnitureAccess>()
         val furnitureBlock = mockk<Block>()
@@ -138,9 +129,6 @@ class KeyCrateGlowPacketDisplaysTest {
         every { packetDisplays.spawnItem(furnitureLocation, item) } returnsMany itemHandles
         every { packetDisplays.spawnBlock(blockLocation, blockData) } returnsMany blockHandles
 
-        mockkStatic(CratesAPI::class)
-        every { CratesAPI.isLoaded() } returns true
-        every { CratesAPI.getCrateManager() } returns crates
         try {
             val service = KeyCrateGlowService(plugin, keys, furniture, packetDisplays)
             try {
@@ -171,6 +159,11 @@ class KeyCrateGlowPacketDisplaysTest {
                 verify(exactly = 2) { packetDisplays.spawnItem(furnitureLocation, item); packetDisplays.spawnBlock(blockLocation, blockData) }
                 verify(exactly = 1) { itemHandles[1].showTo(viewer); blockHandles[1].showTo(viewer) }
 
+                every { keys.cost(crate) } throws IllegalStateException("Key cost is no longer valid")
+                refresh.run()
+                scheduler.tick(2)
+                verify(exactly = 1) { itemHandles[1].remove(); blockHandles[1].remove() }
+
                 val marker = NamespacedKey(plugin, "key_crate_glow")
                 val oldItem = mockk<ItemDisplay>(relaxed = true)
                 val oldBlock = mockk<BlockDisplay>(relaxed = true)
@@ -186,7 +179,6 @@ class KeyCrateGlowPacketDisplaysTest {
         } finally {
             queue.close()
             scope.close()
-            unmockkStatic(CratesAPI::class)
         }
     }
 }

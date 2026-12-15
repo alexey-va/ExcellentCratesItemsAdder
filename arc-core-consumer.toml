@@ -1,8 +1,10 @@
 schema = 1
 platform = "paper"
-core_version = "2.7.93"
+core_version = "2.7.94"
 
 capabilities = [
+  "atomic-files",
+  "chunk-tickets",
   "durable-recovery",
   "health",
   "localized-text",

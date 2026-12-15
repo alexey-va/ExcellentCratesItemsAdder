@@ -12,7 +12,7 @@ import java.util.UUID
 
 internal const val ARC_CRATE_ADMIN_PERMISSION = "ecia.admin"
 
-/** Receives an exact physical key ItemStack, even on backends without ExcellentCrates. */
+/** Receives an exact physical key ItemStack, even on backends without a local crate catalog. */
 internal class NetworkKeyReceiver(private val plugin: ArcExcellentCratesPlugin) : TabExecutor, AutoCloseable {
     private val receivedGrantIds = linkedSetOf<UUID>()
     private val command = checkNotNull(plugin.getCommand(COMMAND)) { "Missing /$COMMAND in plugin.yml" }

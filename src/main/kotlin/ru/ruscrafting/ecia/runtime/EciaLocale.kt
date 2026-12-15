@@ -156,7 +156,6 @@ class EciaLocale(
         migrateDefaultValue(russian, "key.periodic-received-both", OLD_PERIODIC_KEYS_RU, NEW_PERIODIC_KEYS_RU)
         migrateRemovedCommand(russian, mapOf(
             "protected" to NEW_PROTECTED_DEFAULT,
-            "managed.native-command" to "<#ffd567>Откройте кейс ключом на его пьедестале.\n   <#fff2df>Призы и ключи учитывает аддон.",
             "managed.pending" to "<#ffd567>Есть незавершённое открытие.\n   <#fff2df>Нажмите ПКМ по кейсу, чтобы продолжить.",
             "managed.operation-refused" to "<#ffcc80>Действие не завершено.\n   <#fff2df>Нажмите ПКМ по кейсу, чтобы продолжить.",
             "managed.inventory-full" to "<#ffcc80>В инвентаре не хватает места.\n   <#fff2df>Освободите слоты и снова нажмите ПКМ по кейсу.",
@@ -186,7 +185,6 @@ class EciaLocale(
         migrateDefaultValue(english, "key.periodic-received-both", OLD_PERIODIC_KEYS_EN, NEW_PERIODIC_KEYS_EN)
         migrateRemovedCommand(english, mapOf(
             "protected" to "<red>This crate is protected.",
-            "managed.native-command" to "<#ffd567>Use the key on this crate pedestal. The addon tracks keys and rewards.",
             "managed.pending" to "<#ffd567>You have an unfinished opening. Right-click a crate to continue.",
             "managed.operation-refused" to "<#ffcc80>The action did not finish. Right-click a crate to continue.",
             "managed.inventory-full" to "<#ffcc80>Your inventory is full. Free some slots and right-click a crate again.",
@@ -305,7 +303,6 @@ class EciaLocale(
             "managed.vetoed",
             "managed.no-key",
             "managed.no-key-until-reset",
-            "managed.native-command",
             "managed.key-not-consumed",
             "managed.review",
             "managed.pending",
