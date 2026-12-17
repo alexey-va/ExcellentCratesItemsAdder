@@ -25,8 +25,10 @@ import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Transformation;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import ru.arc.paper.display.PacketDisplayAudienceGroup;
 import ru.arc.paper.display.PacketItemDisplay;
 import ru.arc.paper.display.PaperPacketDisplays;
+import ru.arc.paper.display.PaperVisualAudience;
 import ru.arc.paper.api.ArcSceneBounds;
 import ru.arc.paper.api.ArcSceneDisplay;
 import ru.arc.paper.api.ArcSceneDisplayContent;
@@ -71,8 +73,9 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     private static final int BASE_PERIOD_FRAMES = 50;
     /** One logical frame used to take two ticks; retain that phase speed at one-tick sampling. */
     private static final double FRAME_STEP = .5;
-    // The widest configured trajectory (CONVEYOR) stays within six horizontal blocks.
-    static final double ORBIT_MARGIN = 8.0;
+    // The highest TOWER reaches 8.9 blocks above the shell centre. Allow the full
+    // trajectory through Core's per-item test, then apply one strict gate to the whole case.
+    static final double ORBIT_MARGIN = 10.0;
 
     private final ArcExcellentCratesPlugin plugin;
     private final CrateVisualSettingsStore settings;
@@ -149,6 +152,13 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
             if (failure != null) reportWorkFailure(plugin, "ambient reward preparation", failure);
         });
         return result;
+    }
+
+    String debugStatus() {
+        return "previews=" + orbits.size() + " paused=" + paused.size()
+                + " rangeBlocks=" + settings.ambientDisplayViewRange(settings.defaults().ambient()) * 64f
+                + " from=crate-center stepTicks=" + ANIMATION_TICKS
+                + " initialized=" + initialized + " reconciling=" + (reconcilePending || resetPending);
     }
 
     public void setOpening(Location location, boolean opening) {
@@ -245,6 +255,10 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                 plugin.getConfig(), "case-ambient.flat-item-displays", false);
         List<PacketItemDisplay> displays = new ArrayList<>(visual.itemCount());
         Location origin = anchor.clone().add(.5, .45, .5);
+        double range = settings.ambientDisplayViewRange(visual) * 64.0;
+        var audience = packetDisplays.createDetailGroup(
+                new PaperVisualAudience(Math.min(10.0, range), range, range),
+                anchor.clone().add(.5, .5, .5), silhouette(visual));
         try {
             for (int index = 0; index < visual.itemCount(); index++) {
                 int slot = index;
@@ -255,7 +269,8 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                 display.setItemDisplayTransform(presentation.transform());
                 display.setBillboard(Display.Billboard.CENTER);
                 display.setBrightness(new Display.Brightness(15, 15));
-                display.setViewRange(settings.ambientDisplayViewRange(visual));
+                display.setAudienceGroup(audience);
+                display.setViewRange((float) ((range + ORBIT_MARGIN) / 64.0));
                 display.setTeleportDuration(INTERPOLATION_TICKS);
                 display.setInterpolationDuration(INTERPOLATION_TICKS);
                 display.setShadowRadius(.12F);
@@ -263,11 +278,12 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                 display.setTransformation(transformation(.01F, 0.0F, presentation));
             }
         } catch (RuntimeException failure) {
+            audience.close();
             displays.forEach(PacketItemDisplay::remove);
             throw failure;
         }
         return new Orbit(anchor, List.copyOf(displays), rewards.items(), rewards.appearances(),
-                new int[displays.size()], visual, presentation);
+                new int[displays.size()], visual, presentation, range, audience);
     }
 
     @Override
@@ -295,7 +311,9 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
             for (int slot = 0; slot < orbit.displays().size() && displaysExamined < 128; slot++) {
                 displaysExamined++;
                 PacketItemDisplay display = orbit.displays().get(slot);
-                if (!display.isValid() || !display.isVisibleByDefault() || display.getAudienceGroup() != null) continue;
+                // Only our public distance gate is eligible for the public scene snapshot.
+                if (!display.isValid() || !display.isVisibleByDefault()
+                        || display.getAudienceGroup() != orbit.audience() || orbit.audience().isClosed()) continue;
                 Frame current = frame(capturedFrame, slot, orbit.visual(), orbit.rewards().size());
                 double x = orbit.anchor().getX() + .5 + current.x();
                 double y = orbit.anchor().getY() + .45 + current.y();
@@ -305,7 +323,7 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
                 CratePosition anchor = entry.getKey();
                 result.add(new ArcSceneDisplay(world.getUID(), "ecia:ambient:" + world.getUID() + ":" + anchor.x() + ":" + anchor.y() + ":" + anchor.z() + ":" + slot,
                         timeline.getSamples().getFirst().getPose(), display.getBillboard().name(), 15, 15,
-                        display.getViewRange(), display.getShadowRadius(), display.getShadowStrength(),
+                        (float) (orbit.range() / 64.0), display.getShadowRadius(), display.getShadowStrength(),
                         new ArcSceneDisplayContent.Item(timeline.getItems().getFirst(), orbit.presentation().transform().name()), timeline));
                 if (result.size() == limit) return List.copyOf(result);
             }
@@ -386,13 +404,25 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
         updateDisplays(viewers);
     }
 
+    // The packet owner checks world, chunk and explicit permissions first. Unlike
+    // the moving items, the centre cannot cross the boundary while a viewer stands still.
+    static boolean inRange(Location anchor, double range, double x, double y, double z) {
+        double dx = x - (anchor.getX() + .5);
+        double dy = y - (anchor.getY() + .5);
+        double dz = z - (anchor.getZ() + .5);
+        return dx * dx + dy * dy + dz * dz <= range * range;
+    }
+
+    // A tall tower can be visible over a low wall even when its foot is occluded.
+    static double silhouette(CrateVisualSettingsStore.Ambient visual) {
+        return Math.max(visual.radius() + .5, 1 + visual.height() * 2);
+    }
+
     private static boolean nearViewer(Orbit orbit, World world, List<Location> viewers) {
-        double range = orbit.displays().getFirst().getViewRange() * 64.0 + ORBIT_MARGIN;
+        // Warm the next pose before entry. The audience predicate still uses the exact radius.
         for (Location viewer : viewers) {
-            if (viewer.getWorld() != world) continue;
-            double dx = viewer.getX() - orbit.anchor().getX() - .5;
-            double dz = viewer.getZ() - orbit.anchor().getZ() - .5;
-            if (dx * dx + dz * dz <= range * range) return true;
+            if (viewer.getWorld() == world && inRange(orbit.anchor(), orbit.range() + 1,
+                    viewer.getX(), viewer.getY(), viewer.getZ())) return true;
         }
         return false;
     }
@@ -659,12 +689,13 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     }
 
     private boolean valid(Orbit orbit) {
-        return orbit != null && orbit.displays().stream().allMatch(PacketItemDisplay::isValid);
+        return orbit != null && !orbit.audience().isClosed() && orbit.displays().stream().allMatch(PacketItemDisplay::isValid);
     }
 
     private void remove(CratePosition anchor) {
         Orbit orbit = orbits.remove(anchor);
         if (orbit == null) return;
+        orbit.audience().close();
         orbit.displays().forEach(PacketItemDisplay::remove);
     }
 
@@ -713,7 +744,12 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
             Iterator<PacketItemDisplay> displays = Collections.emptyIterator();
             @Override public Boolean get() {
                 if (displays.hasNext()) displays.next().remove();
-                else if (detached.hasNext()) { displays = detached.next().displays().iterator(); detached.remove(); }
+                else if (detached.hasNext()) {
+                    Orbit orbit = detached.next();
+                    orbit.audience().close();
+                    displays = orbit.displays().iterator();
+                    detached.remove();
+                }
                 else return true;
                 return false;
             }
@@ -724,7 +760,8 @@ public final class CrateAmbientEffectService implements AutoCloseable, ArcSceneE
     record RewardPool(List<ItemStack> items, List<ArcSceneItem> appearances) { }
 
     record Orbit(Location anchor, List<PacketItemDisplay> displays, List<ItemStack> rewards, List<ArcSceneItem> appearances, int[] rewardIndices,
-                 CrateVisualSettingsStore.Ambient visual, ItemDisplayPresentation presentation) { }
+                 CrateVisualSettingsStore.Ambient visual, ItemDisplayPresentation presentation,
+                 double range, PacketDisplayAudienceGroup audience) { }
 
     record Frame(double x, double y, double z, float scale, float rotation, int rewardIndex) { }
 

@@ -15,6 +15,7 @@ internal const val ARC_CRATE_ADMIN_PERMISSION = "ecia.admin"
 /** Receives an exact physical key ItemStack, even on backends without a local crate catalog. */
 internal class NetworkKeyReceiver(private val plugin: ArcExcellentCratesPlugin) : TabExecutor, AutoCloseable {
     private val receivedGrantIds = linkedSetOf<UUID>()
+    private val debug = CrateDebugCommand(plugin)
     private val command = checkNotNull(plugin.getCommand(COMMAND)) { "Missing /$COMMAND in plugin.yml" }
 
     init {
@@ -28,6 +29,7 @@ internal class NetworkKeyReceiver(private val plugin: ArcExcellentCratesPlugin) 
         label: String,
         args: Array<out String>,
     ): Boolean {
+        if (debug.matches(args)) return debug.execute(sender, args)
         if (args.firstOrNull()?.equals(RECEIVE_SUBCOMMAND, ignoreCase = true) == true) {
             return receive(sender, args.drop(1))
         }
@@ -44,7 +46,7 @@ internal class NetworkKeyReceiver(private val plugin: ArcExcellentCratesPlugin) 
         command: Command,
         alias: String,
         args: Array<out String>,
-    ): List<String> = emptyList()
+    ): List<String> = debug.complete(sender, args)
 
     fun receive(sender: CommandSender, args: List<String>): Boolean {
         if (sender !== plugin.server.consoleSender) {

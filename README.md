@@ -112,10 +112,18 @@ Alongside the original circular scenes, non-orbit layouts include a single-item
 showcase, three slot-machine reels, a reward wall, conveyor, falling reward rain,
 vertical trophy tower, opening card fan, and two-sided balance. Count, radius,
 height, scale, speed, and range are adjustable per placed crate.
-Idle reward displays are capped at 30 blocks by `case-ambient.max-view-distance-blocks`,
-including crates with older per-anchor range overrides. The packet renderer removes
-the displays from viewers outside that distance and restores them on approach.
+The idle preview uses one distance check for the entire set of rewards.
+`case-ambient.max-view-distance-blocks` sets the 3D radius from the block centre
+to the viewer's feet (default 30 blocks, 10 on Spawn). It also caps older per-anchor
+overrides. The renderer removes the set on exit and restores it on approach.
+Moving rewards cannot cross this boundary while the viewer stands still.
+ArcCore checks the camera and opaque obstacles once per group. All rewards
+animate at full rate inside 10 blocks. Longer configured ranges use reduced
+detail beyond 10 blocks.
+The opening reel, hologram and key highlight keep their own ranges.
 Changes to this global `config.yml` limit require a plugin/server restart.
+Administrators with `ecia.admin` and the local console can run `/arc-crate debug`
+to inspect the build, catalog, idle previews, opening pauses and default radius.
 Pool previews use only as many reward rows as the current page needs, with at
 most 27 rewards per page. A single-page pool has no navigation row or arrows.
 Multi-page pools add one navigation row; previous/next controls stay visible,

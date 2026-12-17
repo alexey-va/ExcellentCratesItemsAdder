@@ -12,9 +12,17 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CrateAmbientEffectServiceTest {
+    // Capture the three-argument JVM overload used by the Java renderer in the Kotlin fixture.
+    static ru.arc.paper.display.PacketDisplayAudienceGroup detailGroup(
+            ru.arc.paper.display.PaperPacketDisplays displays, ru.arc.paper.display.PaperVisualAudience policy,
+            Location center, double radius) {
+        return displays.createDetailGroup(policy, center, radius);
+    }
+
     private static final Set<String> PRESETS = Set.of(
             "FOUNTAIN", "HALO", "CROWN", "SPIRAL", "PULSE",
             "WHEEL", "SWING", "INFINITY", "SATURN", "CAROUSEL",
@@ -23,13 +31,37 @@ class CrateAmbientEffectServiceTest {
     );
 
     @Test
+    void stationaryViewerSeesTheEntireOrbitOrNoneAtTheMeasuredBoundary() {
+        var anchor = new Location(null, -23, 69, 27);
+        var saturn = new CrateVisualSettingsStore.Ambient("SATURN", 8, 1.6, .5, .5f, 2, 20f);
+        // Same positions as the live Spawn probe. The old per-item check kept churning
+        // through a partial ring around z=17.5, even after turning away.
+        assertFalse(CrateAmbientEffectService.inRange(anchor, 10, -21.5, 67, 17.5));
+        assertTrue(CrateAmbientEffectService.inRange(anchor, 10, -21.495, 67, 21.356));
+        assertTrue(CrateAmbientEffectService.inRange(anchor, 10, -22.5, 69.5, 17.5));
+        assertFalse(CrateAmbientEffectService.inRange(anchor, 10, -22.5, 69.5, 17.499));
+        assertFalse(CrateAmbientEffectService.inRange(anchor, 10, -22.5, 79.51, 27.5));
+        for (int tick = 0; tick < 160; tick++) { // Eight seconds at 20 TPS.
+            int previouslyVisible = 0;
+            for (int slot = 0; slot < 8; slot++) {
+                var f = CrateAmbientEffectService.frame(tick * .5, slot, saturn, 7);
+                double distance = Math.hypot(Math.hypot(f.x() - 1, f.z() + 10), f.y() + 2.45);
+                if (distance <= 10) previouslyVisible++;
+            }
+            assertTrue(previouslyVisible > 0 && previouslyVisible < 8);
+        }
+    }
+
+    @Test
     void viewerMarginIncludesEveryPresetAtMaximumRadiusAndItemCount() {
         for (String preset : PRESETS) {
             var visual = new CrateVisualSettingsStore.Ambient(preset, 8, 3.0, 4.0, 3f, 3, 20f);
             for (int tick = 0; tick < 200; tick++) {
                 for (int slot = 0; slot < 8; slot++) {
                     var frame = CrateAmbientEffectService.frame(tick * .5, slot, visual, 12);
-                    assertTrue(Math.hypot(frame.x(), frame.z()) <= CrateAmbientEffectService.ORBIT_MARGIN, preset);
+                    double extent = Math.hypot(Math.hypot(frame.x(), frame.z()), frame.y() - .05);
+                    assertTrue(extent <= CrateAmbientEffectService.ORBIT_MARGIN, preset);
+                    assertTrue(Math.abs(frame.y() - .05) <= CrateAmbientEffectService.silhouette(visual), preset);
                 }
             }
         }
@@ -215,7 +247,7 @@ class CrateAmbientEffectServiceTest {
         assertTrue(timeline.getItemSwitches().size() <= 8);
         var flat = sceneOrbit("SATURN", 2);
         flat = new CrateAmbientEffectService.Orbit(flat.anchor(), flat.displays(), flat.rewards(), flat.appearances(),
-                flat.rewardIndices(), flat.visual(), ItemDisplayPresentation.FLAT);
+                flat.rewardIndices(), flat.visual(), ItemDisplayPresentation.FLAT, flat.range(), flat.audience());
         var pose = CrateAmbientEffectService.sceneTimeline(flat, 0, 10.0, 1_000).getSamples().getFirst().getPose();
         assertEquals(pose.getScale().getX() * .06f, pose.getScale().getZ(), 1.0E-6);
     }
@@ -225,6 +257,6 @@ class CrateAmbientEffectServiceTest {
                 .mapToObj(index -> new ArcSceneItem("minecraft:paper", 1, index, null, "ruscrafting:crate_reward_" + index)).toList();
         return new CrateAmbientEffectService.Orbit(new Location(null, 8, 64, 8), List.of(),
                 Collections.nCopies(7, (ItemStack) null), items, new int[8],
-                new CrateVisualSettingsStore.Ambient(preset, 8, 1.6, .5, .5f, speed, 20f), ItemDisplayPresentation.THREE_DIMENSIONAL);
+                new CrateVisualSettingsStore.Ambient(preset, 8, 1.6, .5, .5f, speed, 20f), ItemDisplayPresentation.THREE_DIMENSIONAL, 10.0, null);
     }
 }

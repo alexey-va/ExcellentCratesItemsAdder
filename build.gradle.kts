@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "0.15.1"
+version = "0.15.2"
 
 repositories {
     mavenCentral()
@@ -39,17 +39,17 @@ configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configu
 dependencies {
     implementation(kotlin("stdlib"))
     implementation(project(":api"))
-    implementation("ru.ruscrafting.arc:arc-core:2.7.95")
-    implementation("ru.ruscrafting.arc:arc-core-logging:2.7.95")
-    implementation("ru.ruscrafting.arc:arc-core-redis:2.7.95")
-    implementation("ru.ruscrafting.arc:arc-core-paper:2.7.95")
-    implementation("ru.ruscrafting.arc:arc-core-menu:2.7.95")
-    implementation("ru.ruscrafting.arc:arc-core-paper-menu:2.7.95")
+    implementation("ru.ruscrafting.arc:arc-core:2.7.97")
+    implementation("ru.ruscrafting.arc:arc-core-logging:2.7.97")
+    implementation("ru.ruscrafting.arc:arc-core-redis:2.7.97")
+    implementation("ru.ruscrafting.arc:arc-core-paper:2.7.97")
+    implementation("ru.ruscrafting.arc:arc-core-menu:2.7.97")
+    implementation("ru.ruscrafting.arc:arc-core-paper-menu:2.7.97")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.18.10")
     implementation("com.google.code.gson:gson:2.11.0")
 
     compileOnly("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
-    compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.95")
+    compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.97")
     compileOnly("com.github.retrooper:packetevents-spigot:2.12.1")
     compileOnly("com.github.LoneDev6:api-itemsadder:3.6.1") { isTransitive = false }
     implementation("net.kyori:adventure-nbt:4.26.1")
@@ -66,11 +66,11 @@ dependencies {
     testImplementation("io.kotest:kotest-assertions-core:6.0.7")
     testImplementation("io.mockk:mockk:1.14.7")
     testImplementation("com.github.retrooper:packetevents-spigot:2.12.1")
-    testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.95")
-    testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.95")
+    testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.97")
+    testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.97")
     testImplementation("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
     testImplementation("com.github.MilkBowl:VaultAPI:1.7") { isTransitive = false }
-    "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-integration-testing:2.7.95")
+    "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-integration-testing:2.7.97")
 }
 
 java {

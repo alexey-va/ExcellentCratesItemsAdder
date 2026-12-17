@@ -246,6 +246,11 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         return catalog;
     }
 
+    String ambientDebugStatus() {
+        requirePaperThread();
+        return ambientEffects == null ? null : ambientEffects.debugStatus();
+    }
+
     public void refreshRegistry() {
         if (runtime != null) runtime.updateRegistrySize(catalog.positionCount());
     }

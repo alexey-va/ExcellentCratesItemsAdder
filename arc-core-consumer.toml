@@ -1,6 +1,6 @@
 schema = 1
 platform = "paper"
-core_version = "2.7.95"
+core_version = "2.7.97"
 
 capabilities = [
   "atomic-files",

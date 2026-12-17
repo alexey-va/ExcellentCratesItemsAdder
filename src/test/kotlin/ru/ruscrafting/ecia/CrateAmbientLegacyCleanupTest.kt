@@ -31,8 +31,11 @@ import org.junit.jupiter.api.io.TempDir
 import ru.arc.core.BudgetedTaskQueue
 import ru.arc.core.LifecycleTaskScope
 import ru.arc.core.TestTaskScheduler
+import ru.arc.paper.display.PacketDisplayAudienceGroup
 import ru.arc.paper.display.PacketItemDisplay
 import ru.arc.paper.display.PaperPacketDisplays
+import ru.arc.paper.display.PaperVisualAudience
+import ru.arc.paper.display.VisualDetail
 import ru.ruscrafting.ecia.catalog.Crate
 import ru.ruscrafting.ecia.catalog.CrateCatalog
 import ru.ruscrafting.ecia.catalog.Reward
@@ -56,7 +59,7 @@ class CrateAmbientLegacyCleanupTest {
         val runtime = mockk<EciaRuntime>(relaxed = true)
         val server = mockk<Server>(relaxed = true)
         val bukkitScheduler = mockk<BukkitScheduler>()
-        val config = YamlConfiguration()
+        val config = YamlConfiguration().apply { set("case-ambient.max-view-distance-blocks", 10.0) }
         every { plugin.name } returns "ArcExcellentCrates"
         every { plugin.server } returns server
         every { plugin.config } returns config
@@ -113,7 +116,9 @@ class CrateAmbientLegacyCleanupTest {
             mockk<PacketItemDisplay>(relaxed = true).also { display ->
                 every { display.isValid } returns true
                 every { display.isVisibleByDefault } returns true
-                every { display.audienceGroup } returns null
+                var group: PacketDisplayAudienceGroup? = null
+                every { display.audienceGroup } answers { group }
+                every { display.audienceGroup = any() } answers { group = firstArg() }
                 every { display.billboard } returns org.bukkit.entity.Display.Billboard.CENTER
                 every { display.teleport(any()) } answers { positions[slot].add(firstArg<Location>().clone()); Unit }
                 every { display.transformation = any() } answers { transformations[slot].add(firstArg()); Unit }
@@ -123,6 +128,12 @@ class CrateAmbientLegacyCleanupTest {
         val displays = newDisplays()
         val pluginManager = server.pluginManager
         val packetDisplays = mockk<PaperPacketDisplays>()
+        val gates = mutableListOf<PaperVisualAudience>()
+        val centers = mutableListOf<Location>()
+        val groups = mutableListOf<PacketDisplayAudienceGroup>()
+        every { CrateAmbientEffectServiceTest.detailGroup(packetDisplays, capture(gates), capture(centers), any()) } answers {
+            mockk<PacketDisplayAudienceGroup>(relaxed = true).also { groups.add(it) }
+        }
         every { packetDisplays.spawnItem(any(), any()) } returnsMany displays
         val settings = CrateVisualSettingsStore(directory, config)
         fun assertFrame(frame: Double, updates: Int) {
@@ -162,6 +173,19 @@ class CrateAmbientLegacyCleanupTest {
                 assertEquals(25.0, service.displays(bounds, 1).single().timeline!!.capturedFrame)
                 val viewer = mockk<Player>()
                 every { viewer.location } answers { anchor.clone() }
+                every { viewer.x } returns 8.5
+                every { viewer.y } returns 64.5
+                every { viewer.z } returns 18.5
+                val gate = gates.single()
+                assertTrue(displays.all { it.audienceGroup === groups.single() })
+                val center = centers.single()
+                assertEquals(anchor.clone().add(.5, .5, .5), center)
+                fun tier() = gate.atOffset(viewer.x - center.x, viewer.y - center.y, viewer.z - center.z)
+                assertEquals(VisualDetail.FULL, tier())
+                every { viewer.z } returns 18.501
+                assertEquals(VisualDetail.HIDDEN, tier())
+                every { viewer.z } returns 8.5
+                assertEquals(VisualDetail.FULL, tier())
                 online.add(viewer)
                 service.onPlayerJoin(mockk())
                 assertFrame(25.0, 1)
@@ -189,6 +213,11 @@ class CrateAmbientLegacyCleanupTest {
                 }
                 val captured = service.displays(bounds, 128)
                 assertEquals(8, captured.size)
+                assertTrue(captured.all { it.viewRange * 64f == 10f })
+                val otherGate = mockk<PacketDisplayAudienceGroup>()
+                displays.first().audienceGroup = otherGate
+                assertEquals(7, service.displays(bounds, 128).size)
+                displays.first().audienceGroup = groups.single()
                 assertEquals(21, captured.first().timeline!!.samples.size)
                 assertEquals(100, captured.first().timeline!!.samplePeriodMillis)
                 assertEquals(1, service.displays(bounds, 1).size)
@@ -207,6 +236,9 @@ class CrateAmbientLegacyCleanupTest {
                 service.refresh()
                 scheduler.tick()
                 displays.forEach { display -> verify(exactly = 1) { display.remove() } }
+                assertEquals(2, groups.size)
+                verify(exactly = 1) { groups.first().close() }
+                verify(exactly = 0) { groups.last().close() }
                 assertEquals(8, service.displays(bounds, 128).size)
                 positions.forEach { it.clear() }
                 transformations.forEach { it.clear() }

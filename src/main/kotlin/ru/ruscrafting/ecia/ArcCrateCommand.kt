@@ -46,6 +46,7 @@ internal class ArcCrateCommand(
     private val refreshed: () -> Unit,
 ) : TabExecutor, AutoCloseable {
     private val dialogs = PaperDialogRuntime(plugin)
+    private val debug = CrateDebugCommand(plugin)
     private val command = checkNotNull(plugin.getCommand(COMMAND)) { "Missing /$COMMAND in plugin.yml" }
 
     init {
@@ -59,6 +60,7 @@ internal class ArcCrateCommand(
         label: String,
         args: Array<out String>,
     ): Boolean {
+        if (debug.matches(args)) return debug.execute(sender, args)
         if (!sender.hasPermission(ARC_CRATE_ADMIN_PERMISSION)) {
             message(sender, "no-permission")
             return true
@@ -100,7 +102,7 @@ internal class ArcCrateCommand(
             else -> emptyList()
         }
         val prefix = args.lastOrNull().orEmpty()
-        return choices.filter { it.startsWith(prefix, ignoreCase = true) }.sorted()
+        return (choices.filter { it.startsWith(prefix, ignoreCase = true) } + debug.complete(sender, args)).sorted()
     }
 
     private fun openMenu(sender: CommandSender): Boolean {
