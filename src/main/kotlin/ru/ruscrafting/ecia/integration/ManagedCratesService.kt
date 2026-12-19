@@ -101,6 +101,30 @@ class ManagedCratesService(
     private var modelListener: Listener? = null
     private var ready = false
     private var closed = false
+    private var preparation = "config"
+
+    class OpeningStatus(
+        val ready: Boolean, preparation: String, val storageHealthy: Boolean?,
+        val pools: Int?, val inFlight: Int, val pending: Int?,
+    ) {
+        val stage = when {
+            preparation == "closed" -> "closed"
+            storageHealthy == false -> "storage_unavailable"
+            // A successful health probe does not re-enable a suspended opening engine.
+            preparation == "ready" && !ready -> "reload_required"
+            else -> preparation
+        }
+    }
+
+    /** Only the cached owner state. Never request a fresh ledger count on the command path. */
+    fun openingStatus() = OpeningStatus(
+        ready = acquisitionReady() && storageHealthy && pools.isNotEmpty(),
+        preparation = if (closed) "closed" else preparation,
+        storageHealthy = storageHealthy.takeIf { ledger != null },
+        pools = pools.size.takeUnless { configurationFailed },
+        inFlight = inFlight.size,
+        pending = pendingOpeningCount.takeIf { ledger != null },
+    )
 
     init {
         plugin.server.pluginManager.registerEvents(this, plugin)
@@ -132,26 +156,32 @@ class ManagedCratesService(
         keyGlow.configure(emptyMap(), settings.freeOpeningZone())
         ready = false
         configurationFailed = true
+        preparation = "config"
         pendingConfiguration = null
         val generation = ++reloadGeneration
         asyncStorage { readSettings() to EciaMenuConfiguration.load(root) }
             .whenCompleteSync(lifecycleTasks, lifecycleToken) { prepared, failure ->
                 if (closed || generation != reloadGeneration) return@whenCompleteSync
                 if (failure != null || prepared == null) {
+                    preparation = "config_failed"
                     runtime.error("Managed crate configuration rejected: {}", failure?.toString() ?: "empty candidate")
                     return@whenCompleteSync
                 }
                 val (nextSettings, menus) = prepared
                 if (nextSettings.enabled && nextSettings.cases.keys != plugin.catalog().crates.map { it.id }.toSet()) {
+                    preparation = "catalog_mismatch"
                     runtime.error("Configured cases do not match the local crate catalog")
                     return@whenCompleteSync
                 }
+                preparation = "pools"
                 val pendingPools = if (nextSettings.enabled) rewardPools.installAsync(nextSettings, runtime.nativeWork(), storageExecutor)
                     else CompletableFuture.completedFuture(emptyMap())
                 pendingPools.whenCompleteSync(lifecycleTasks, lifecycleToken) { nextPools, poolFailure ->
                     if (closed || generation != reloadGeneration) return@whenCompleteSync
-                    if (poolFailure != null || nextPools == null) runtime.error("Managed native pools rejected: {}", poolFailure?.toString() ?: "empty pools")
-                    else configurationPrepared(Configuration(nextSettings, menus, nextPools), generation)
+                    if (poolFailure != null || nextPools == null) {
+                        preparation = "pools_failed"
+                        runtime.error("Managed native pools rejected: {}", poolFailure?.toString() ?: "empty pools")
+                    } else configurationPrepared(Configuration(nextSettings, menus, nextPools), generation)
                 }
             }
     }
@@ -163,6 +193,7 @@ class ManagedCratesService(
             install(candidate, generation, storageHealthy)
             return
         }
+        preparation = "ledger"
         if (ledgerLoadInProgress) return
         ledgerLoadInProgress = true
         asyncStorage {
@@ -173,6 +204,7 @@ class ManagedCratesService(
         }.whenCompleteSync(lifecycleTasks, lifecycleToken) { loaded, failure ->
             ledgerLoadInProgress = false
             if (failure != null) {
+                if (pendingConfiguration != null) preparation = "ledger_failed"
                 runtime.error("Managed opening storage could not load: {}", failure.toString())
                 return@whenCompleteSync
             }
@@ -231,17 +263,21 @@ class ManagedCratesService(
         if (!settings.enabled) return
         val generation = reloadGeneration
         val epoch = ++modelRefresh
+        preparation = "models"
         pools = emptyMap()
         periodicKeys?.configure(settings, emptySet())
         rewardPools.installAsync(settings, runtime.nativeWork(), storageExecutor)
             .whenCompleteSync(lifecycleTasks, lifecycleToken) { updated, failure ->
                 if (closed || generation != reloadGeneration || epoch != modelRefresh) return@whenCompleteSync
-                if (failure != null || updated == null) runtime.error("Crate model refresh failed: {}", failure.toString())
-                else publishModels(updated, generation, epoch, initial = false)
+                if (failure != null || updated == null) {
+                    preparation = "models_failed"
+                    runtime.error("Crate model refresh failed: {}", failure.toString())
+                } else publishModels(updated, generation, epoch, initial = false)
             }
     }
 
     private fun publishModels(updated: Map<String, PoolSnapshot>, generation: Long, epoch: Long, initial: Boolean) {
+        preparation = "previews"
         val previews = mutableMapOf<String, List<ItemStack>>()
         val crates = updated.iterator()
         var rewards = emptyList<RewardDefinition>().iterator()
@@ -268,10 +304,16 @@ class ManagedCratesService(
         }.whenCompleteSync(lifecycleTasks, lifecycleToken) { _, failure ->
             if (closed || generation != reloadGeneration || epoch != modelRefresh) return@whenCompleteSync
             if (failure != null) {
+                preparation = "previews_failed"
                 runtime.error("Managed crate preview preparation failed: {}", failure.toString())
                 return@whenCompleteSync
             }
             pools = updated
+            preparation = when {
+                !settings.enabled -> "disabled"
+                updated.isEmpty() -> "no_pools"
+                else -> "ready"
+            }
             keyGlow.configure(settings.cases.filterKeys { it in updated }, settings.freeOpeningZone())
             periodicKeys?.configure(settings, updated.keys)
             if (initial) {

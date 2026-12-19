@@ -251,6 +251,18 @@ public class ArcExcellentCratesPlugin extends JavaPlugin {
         return ambientEffects == null ? null : ambientEffects.debugStatus();
     }
 
+    ManagedCratesService.OpeningStatus openingStatus() {
+        requirePaperThread();
+        return managedCrates == null ? null : managedCrates.openingStatus();
+    }
+
+    String readNetworkStatus() {
+        var network = crateReadNetwork;
+        if (network == null) return "unavailable";
+        if (!network.isDone()) return "starting";
+        return network.isCompletedExceptionally() ? "failed" : "initialized";
+    }
+
     public void refreshRegistry() {
         if (runtime != null) runtime.updateRegistrySize(catalog.positionCount());
     }

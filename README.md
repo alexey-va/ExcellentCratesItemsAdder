@@ -122,8 +122,11 @@ animate at full rate inside 10 blocks. Longer configured ranges use reduced
 detail beyond 10 blocks.
 The opening reel, hologram and key highlight keep their own ranges.
 Changes to this global `config.yml` limit require a plugin/server restart.
-Administrators with `ecia.admin` and the local console can run `/arc-crate debug`
-to inspect the build, catalog, idle previews, opening pauses and default radius.
+Online administrators with `ecia.admin` and the local console can run
+`/arc-crate admin` for opening availability or the key receiver's role.
+Only the local console can run `/arc-crate debug` to inspect the build, catalog,
+read network initialization, cached recovery counts, idle previews and opening pauses.
+A dash marks an unavailable value.
 Pool previews use only as many reward rows as the current page needs, with at
 most 27 rewards per page. A single-page pool has no navigation row or arrows.
 Multi-page pools add one navigation row; previous/next controls stay visible,
