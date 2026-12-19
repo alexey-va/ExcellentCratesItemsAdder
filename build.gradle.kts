@@ -37,6 +37,7 @@ configurations[integrationTest.implementationConfigurationName].extendsFrom(conf
 configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configurations.testRuntimeOnly.get())
 
 dependencies {
+    val adventureNbtVersion = "4.26.1"
     implementation(kotlin("stdlib"))
     implementation(project(":api"))
     implementation("ru.ruscrafting.arc:arc-core:2.7.100")
@@ -52,7 +53,7 @@ dependencies {
     compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.100")
     compileOnly("com.github.retrooper:packetevents-spigot:2.12.1")
     compileOnly("com.github.LoneDev6:api-itemsadder:3.6.1") { isTransitive = false }
-    implementation("net.kyori:adventure-nbt:4.26.1")
+    implementation("net.kyori:adventure-nbt:$adventureNbtVersion")
     compileOnly("net.william278.husksync:husksync-bukkit:3.8.7+1.21.8")
     // Verified mirror API; production RedisEconomy 4.5.13 keeps these signatures.
     compileOnly("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
@@ -62,6 +63,10 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
+    testImplementation("net.kyori:adventure-nbt") {
+        version { strictly(adventureNbtVersion) }
+        because("Match the NBT library packaged in the plugin when Paper's Adventure BOM is present")
+    }
     testImplementation("io.kotest:kotest-runner-junit5:6.0.7")
     testImplementation("io.kotest:kotest-assertions-core:6.0.7")
     testImplementation("io.mockk:mockk:1.14.7")

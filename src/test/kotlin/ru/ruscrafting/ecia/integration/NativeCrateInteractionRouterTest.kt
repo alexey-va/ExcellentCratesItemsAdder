@@ -3,6 +3,8 @@ package ru.ruscrafting.ecia.integration
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.block.BlockFace
+import org.bukkit.event.Event.Result.ALLOW
+import org.bukkit.event.Event.Result.DENY
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
@@ -28,7 +30,7 @@ class NativeCrateInteractionRouterTest {
             player.isSneaking = false
             assertTrue(click(Action.RIGHT_CLICK_BLOCK).isCancelled)
             assertTrue(click(Action.RIGHT_CLICK_BLOCK, hand = EquipmentSlot.OFF_HAND).isCancelled)
-            assertTrue(click(Action.RIGHT_CLICK_BLOCK, cancelled = true).isCancelled)
+            assertTrue(click(Action.RIGHT_CLICK_BLOCK) { isCancelled = true }.isCancelled)
             assertTrue(click(Action.LEFT_CLICK_BLOCK).isCancelled)
             assertEquals(1, opens.size)
             assertEquals(block.location, opens.single().anchor())
@@ -45,16 +47,35 @@ class NativeCrateInteractionRouterTest {
     }
 
     @Test
+    fun crateOpeningFollowsBlockProtectionAndConsumesBothNativeActions() = withRouter {
+        val denied = click(Action.RIGHT_CLICK_BLOCK) {
+            setUseInteractedBlock(DENY)
+            setUseItemInHand(ALLOW)
+        }
+        assertTrue(opens.isEmpty())
+        assertEquals(DENY, denied.useInteractedBlock())
+        assertEquals(DENY, denied.useItemInHand())
+
+        val admitted = click(Action.RIGHT_CLICK_BLOCK) {
+            setUseInteractedBlock(ALLOW)
+            setUseItemInHand(DENY)
+        }
+        assertEquals(block.location, opens.single().anchor())
+        assertEquals(DENY, admitted.useInteractedBlock())
+        assertEquals(DENY, admitted.useItemInHand())
+    }
+
+    @Test
     fun sneakingLeftOpensAuthorizedEditorEvenAtSpawnButRightStillOpensCase() = withRouter {
         player.isSneaking = true
-        click(Action.LEFT_CLICK_BLOCK, cancelled = true)
+        click(Action.LEFT_CLICK_BLOCK) { isCancelled = true }
         click(Action.LEFT_CLICK_BLOCK)
         assertEquals(2, edits)
         assertEquals(0, previews)
         click(Action.RIGHT_CLICK_BLOCK)
         assertEquals(1, opens.size)
         canEdit = false
-        click(Action.LEFT_CLICK_BLOCK, cancelled = true)
+        click(Action.LEFT_CLICK_BLOCK) { isCancelled = true }
         assertEquals(0, previews)
         click(Action.LEFT_CLICK_BLOCK)
         assertEquals(1, previews)
@@ -113,11 +134,11 @@ class NativeCrateInteractionRouterTest {
             { _, target -> opens += target }, { _, _ -> previews++ },
             { _, _ -> if (canEdit) edits++; canEdit }, { editing },
         )
-        fun click(action: Action, hand: EquipmentSlot = EquipmentSlot.HAND, cancelled: Boolean = false,
-                  other: Boolean = false): PlayerInteractEvent {
+        fun click(action: Action, hand: EquipmentSlot = EquipmentSlot.HAND, other: Boolean = false,
+                  beforeDispatch: PlayerInteractEvent.() -> Unit = {}): PlayerInteractEvent {
             val clicked = if (other) block.getRelative(1, 0, 0) else block
             val event = PlayerInteractEvent(player, action, ItemStack(Material.TRIPWIRE_HOOK), clicked, BlockFace.SELF, hand)
-            if (cancelled) event.isCancelled = true
+            event.beforeDispatch()
             paper.server.pluginManager.callEvent(event)
             return event
         }

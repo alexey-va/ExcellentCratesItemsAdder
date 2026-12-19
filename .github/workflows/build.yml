@@ -23,8 +23,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@2613a0d44e2c3da0edb728d68b7e5e3794a5cf1f
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - run: ./gradlew --no-daemon --build-cache clean test shadowJar
+      - run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache clean test shadowJar
+      - name: Retain unit test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ArcExcellentCrates-unit-test-results-${{ github.sha }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: build/test-results/test/*.xml
       - name: Verify arc-core consumer contract
         uses: alexey-va/arc-core/.github/actions/verify-consumer@cd6968209a40ad80841b14cf434a234edc08922d
   integration:
@@ -37,5 +45,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@2613a0d44e2c3da0edb728d68b7e5e3794a5cf1f
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - run: ./gradlew --build-cache integrationTest
+      - run: ./gradlew --init-script "$PAPER_TEST_INIT" --build-cache integrationTest
+      - name: Retain Redis test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ArcExcellentCrates-redis-test-results-${{ github.sha }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: build/test-results/integrationTest/*.xml
