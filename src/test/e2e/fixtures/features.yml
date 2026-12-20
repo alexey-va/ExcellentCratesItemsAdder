@@ -1,0 +1,6 @@
+enabled: true
+cases:
+  e2e:
+    choices: 1
+    rerolls: 0
+    bundle-size: 1

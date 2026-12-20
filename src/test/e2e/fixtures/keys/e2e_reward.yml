@@ -1,0 +1,6 @@
+Name: E2E reward key
+Virtual: false
+ItemStackable: true
+ItemData:
+  Provider: vanilla
+  Data: {Value: '{count:1,id:"minecraft:amethyst_shard"}', DataVersion: 4440}

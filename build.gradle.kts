@@ -2,6 +2,7 @@ plugins {
     java
     kotlin("jvm") version "2.3.0"
     id("com.gradleup.shadow") version "9.3.0"
+    id("io.github.drownek.plugwright") version "2.0.4"
 }
 
 group = "ru.ruscrafting"
@@ -136,4 +137,34 @@ tasks {
         relocate("com.fasterxml.jackson", "ru.ruscrafting.ecia.libs.jackson")
     }
     build { dependsOn(shadowJar) }
+}
+
+val e2eArcJar = providers.gradleProperty("e2eArcJar").map { file(it) }
+    .orElse(rootProject.file("build/paper-e2e/ARC.jar"))
+
+plugwright {
+    minecraftVersion.set("26.3")
+    runDir.set(layout.buildDirectory.dir("plugwright"))
+    testsDir.set(layout.buildDirectory.dir("paper-client/e2e"))
+    downloadNode.set(true)
+    nodeVersion.set("22.14.0")
+    acceptEula.set(true)
+    jvmArgs.set(listOf("-Xms512M", "-Xmx2G", "-XX:ActiveProcessorCount=2"))
+    writeFiles {
+        for (plugin in listOf("ArcCore", "PacketEvents")) {
+            file("plugins/$plugin.jar", rootProject.file("build/paper-e2e/$plugin.jar"))
+        }
+        file("plugins/ARC.jar", e2eArcJar.get())
+        val fixtures = projectDir.resolve("src/test/e2e/fixtures")
+        file("server.properties", fixtures.resolve("server.properties"))
+        file("plugins/ARC/modules/runtime.yml", fixtures.resolve("arc-runtime.yml"))
+        for (name in listOf("features.yml", "crates/e2e.yml", "keys/e2e_cost.yml", "keys/e2e_reward.yml")) {
+            file("plugins/ArcExcellentCrates/$name", fixtures.resolve(name))
+        }
+    }
+}
+
+tasks.named<me.drownek.plugwright.PlugwrightTestTask>("plugwrightTest") {
+    dependsOn(tasks.shadowJar)
+    serverJarPath.set(rootProject.file("build/paper-e2e/paper.jar").absolutePath)
 }

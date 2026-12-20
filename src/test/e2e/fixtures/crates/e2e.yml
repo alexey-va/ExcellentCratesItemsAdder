@@ -1,0 +1,27 @@
+Name: E2E crate
+Permission_Required: false
+OpeningCooldown: {Enabled: false}
+CostOptions:
+  e2e_key:
+    Enabled: true
+    Entries:
+      '0': {Type: key, Key: e2e_cost, Amount: 1}
+Block:
+  Positions: ['8,65,8,world']
+Post-Open: {Commands: []}
+Rewards:
+  List:
+    reward_key:
+      Type: COMMAND
+      Weight: 1
+      Rarity: common
+      Broadcast: false
+      Limits: {Enabled: false}
+      Ignored_For_Permissions: []
+      Required_Permissions: []
+      Name: E2E reward key
+      Description: []
+      PreviewData:
+        Provider: excellentcrates_key
+        Data: {ID: e2e_reward, Amount: 1}
+      Commands: ['excellentcrates key give %player_name% e2e_reward 1']
