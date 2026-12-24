@@ -21,6 +21,7 @@ import ru.ruscrafting.ecia.ArcExcellentCratesPlugin
 import ru.ruscrafting.ecia.journal.KeyShopJournal
 import ru.ruscrafting.ecia.journal.KeyShopJournal.Purchase
 import ru.ruscrafting.ecia.journal.KeyShopJournal.State
+import ru.ruscrafting.ecia.runtime.EciaLocale
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -221,14 +222,8 @@ class CrateKeyShopService(
                 )),
             ) { openConfirmation(it.player, offer.crateId, offer.price) }
         }
-        dialogs.openInFlow(player, PaperDialogScreen(
-            id = "arc-excellent-crates.keyshop.catalog",
-            title = locale.render("key-shop.title", player, emptyMap()),
-            body = listOf(DialogTables.framedBody(locale.render("key-shop.body", player, emptyMap()), frame = DialogTables.Frame.LEGENDARY, width = 400)),
-            buttons = buttons,
-            exitButton = dialogButton("shop_close", locale.render("key-shop.close", player, emptyMap()), true) { }.copy(width = 200),
-            columns = 2,
-        ), reopen = { openCatalog(player) }, onDismiss = {}, closeOnEscape = true)
+        dialogs.openInFlow(player, keyShopCatalog(player, locale, buttons),
+            reopen = { openCatalog(player) }, onDismiss = {}, closeOnEscape = true)
     }
 
     private fun openConfirmation(player: Player, crateId: String, displayedPrice: Long) {
@@ -551,19 +546,6 @@ class CrateKeyShopService(
     private fun <T> asyncStorage(action: () -> T): CompletableFuture<T> =
         storageExecutor.submit(action)
 
-    private fun dialogButton(
-        id: String,
-        label: Component,
-        closeBeforeAction: Boolean = false,
-        action: (PaperDialogClickContext) -> Unit,
-    ) = PaperDialogButton(
-        id = PaperDialogActionId.of(id),
-        label = label.decoration(TextDecoration.ITALIC, false),
-        width = 260,
-        closeDialogBeforeAction = closeBeforeAction,
-        onClick = action,
-    )
-
     private fun message(sender: CommandSender, key: String, values: Map<String, String> = emptyMap()) {
         sender.sendMessage(locale.renderPadded(key, sender, values))
     }
@@ -607,3 +589,33 @@ class CrateKeyShopService(
         const val HUSK_SYNC_PLUGIN = "HuskSync"
     }
 }
+
+internal fun keyShopCatalog(player: Player, locale: EciaLocale, offers: List<PaperDialogButton>): PaperDialogScreen {
+    val vote = player.server.getPluginCommand("vote")
+    val buttons = if (vote != null && vote.plugin.isEnabled && vote.testPermissionSilent(player)) {
+        offers + dialogButton("shop_vote", locale.render("key-shop.vote"), closeBeforeAction = true) {
+            it.player.performCommand("vote")
+        }
+    } else offers
+    return PaperDialogScreen(
+        id = "arc-excellent-crates.keyshop.catalog",
+        title = locale.render("key-shop.title"),
+        body = listOf(DialogTables.framedBody(locale.render("key-shop.body"), frame = DialogTables.Frame.LEGENDARY, width = 300)),
+        buttons = buttons,
+        exitButton = dialogButton("shop_close", locale.render("key-shop.close"), true) {}.copy(width = 200),
+        columns = 2,
+    )
+}
+
+private fun dialogButton(
+    id: String,
+    label: Component,
+    closeBeforeAction: Boolean = false,
+    action: (PaperDialogClickContext) -> Unit,
+) = PaperDialogButton(
+    id = PaperDialogActionId.of(id),
+    label = label.decoration(TextDecoration.ITALIC, false),
+    width = 190,
+    closeDialogBeforeAction = closeBeforeAction,
+    onClick = action,
+)
