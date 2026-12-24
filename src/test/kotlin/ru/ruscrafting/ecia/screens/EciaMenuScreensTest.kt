@@ -120,7 +120,7 @@ class EciaMenuScreensTest {
         assertFalse(entry.enabled)
         assertTrue(displayName.contains("Кожаная перчатка"))
         assertFalse(displayName.contains("reward-uuid"))
-        assertTrue(entry.item.itemMeta.lore().toString().contains("100.0%"))
+        assertTrue(entry.item.itemMeta.lore().toString().contains("100%"))
         assertFalse(entry.item.itemMeta.lore().toString().contains("reward_roll_chance"))
     }
 
@@ -348,6 +348,22 @@ class EciaMenuScreensTest {
     }
 
     @Test
+    fun poolChancesKeepHundredthsAndNeverShowPositiveOddsAsZero() {
+        val payload = NativeItemPayload()
+        val preview = payload.items(arrayOf(ItemStack(Material.CHEST)))
+        val rewards = listOf(9875.99, 123.0, 1.0, 0.01).mapIndexed { index, weight ->
+            RewardDefinition("reward_$index", weight, "delivery", preview)
+        }
+        val entries = EciaMenuScreens(EciaMenuConfiguration.loadResource(), payload)
+            .renderPoolPreview(PoolSnapshot("case_daily", "summer", rewards, 1, 0))
+            .regions.getValue(EciaMenuConfiguration.REWARDS)
+        assertEquals(
+            listOf("Шанс: 98,76%", "Шанс: 1,23%", "Шанс: 0,01%", "Шанс: <0,01%"),
+            entries.map { PlainTextComponentSerializer.plainText().serialize(it.item.itemMeta.lore()!!.last()) },
+        )
+    }
+
+    @Test
     fun rewardDescriptionAndUseSurviveAboveOneChanceLineWithoutMutatingThePrize() {
         val configuration = EciaMenuConfiguration.loadResource()
         val payload = NativeItemPayload()
@@ -374,7 +390,7 @@ class EciaMenuScreensTest {
         val plain = PlainTextComponentSerializer.plainText()
 
         assertEquals(listOf("", "Одна случайная книга или расходник для чар", "",
-            "После получения: ПКМ — открыть шкатулку", "", "Шанс: 25.0%"), lore.map(plain::serialize))
+            "После получения: ПКМ — открыть шкатулку", "", "Шанс: 25%"), lore.map(plain::serialize))
         assertTrue(lore.all { it.decoration(TextDecoration.ITALIC) == TextDecoration.State.FALSE })
         assertEquals(TextDecoration.State.FALSE, item.itemMeta.displayName()!!.decoration(TextDecoration.ITALIC))
         assertEquals(3, item.amount)

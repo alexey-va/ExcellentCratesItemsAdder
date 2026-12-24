@@ -22,6 +22,8 @@ import ru.ruscrafting.ecia.inventory.NativeItemPayload
 import ru.ruscrafting.ecia.journal.OpeningRecord
 import ru.ruscrafting.ecia.roll.PoolSnapshot
 import ru.ruscrafting.ecia.roll.RewardDefinition
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.Collator
 import java.util.Locale
 
@@ -97,11 +99,12 @@ class EciaMenuScreens(
         val nameOrder = Collator.getInstance(Locale.forLanguageTag("ru")).apply {
             strength = Collator.SECONDARY
         }
+        val totalWeight = pool.rewards().sumOf { it.weight().toBigDecimal() }
         val sortedRewards = pool.rewards().map { reward ->
             val rendered = preview(
                 reward,
                 "pool-reward",
-                values = mapOf("weight" to weightShare(reward, pool)),
+                values = mapOf("weight" to weightShare(reward, totalWeight)),
             )
             PoolRewardPreview(
                 reward = reward,
@@ -328,10 +331,11 @@ class EciaMenuScreens(
         .decoration(TextDecoration.BOLD, false)
         .decoration(TextDecoration.ITALIC, false)
 
-    private fun weightShare(reward: RewardDefinition, pool: PoolSnapshot): String {
-        val total = pool.rewards().sumOf(RewardDefinition::weight)
-        if (total <= 0.0) return "0.0%"
-        return String.format(Locale.ROOT, "%.1f%%", reward.weight() / total * 100.0)
+    private fun weightShare(reward: RewardDefinition, totalWeight: BigDecimal): String {
+        val percent = reward.weight().toBigDecimal().movePointRight(2)
+            .divide(totalWeight, 2, RoundingMode.HALF_UP)
+        if (percent.signum() == 0) return "<0,01%"
+        return percent.stripTrailingZeros().toPlainString().replace('.', ',') + "%"
     }
 
     private fun stateLabel(stage: OpeningRecord.Stage): String = when (stage) {
